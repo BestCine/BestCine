@@ -1,0 +1,137 @@
+package com.nuvio.app.bestcine.tv
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class BestCineTvMatchesParserTest {
+
+    @Test
+    fun parsesFutebolNaTvArticlesAndBroadcasts() {
+        val html = """
+            <div>
+              <article class="match" data-slot="j1" data-ts="1796155200" data-status="live">
+                <a href="/aovivo/x.html" class="m-link" aria-label="Internacional x RB Bragantino"></a>
+                <div class="m-head"><img src="https://static.futebolnatv.com.br/br.png" alt=""><p><b>Brasileirão Série A</b> - Rodada 37</p></div>
+                <div class="m-body">
+                  <div class="m-time"><strong>49&#39;</strong> <small>18:30</small></div>
+                  <div class="m-teams">
+                    <div class="m-team "><img src="https://static.futebolnatv.com.br/int.png" alt="Internacional"><span class="m-name">Internacional</span><span class="m-score">1</span></div>
+                    <div class="m-team "><img src="https://static.futebolnatv.com.br/rbb.png" alt="RB Bragantino"><span class="m-name">RB Bragantino</span><span class="m-score">0</span></div>
+                  </div>
+                </div>
+                <div class="m-channels">
+                  <span><b>PREMIERE 2</b></span>
+                  <span><b>SPORTV</b></span>
+                  <span><b>YOUTUBE</b> <small>(CAZÉTV)</small></span>
+                  <span><b>SPORTV</b></span>
+                </div>
+              </article>
+              <article class="match" data-slot="j2" data-ts="1796155200" data-status="upcoming">
+                <div class="m-head"><p><b>Campeonato Inglês</b></p></div>
+                <div class="m-body">
+                  <div class="m-time"><strong>17:00</strong></div>
+                  <div class="m-teams">
+                    <div class="m-team "><span class="m-name">Coventry</span></div>
+                    <div class="m-team "><span class="m-name">Ipswich</span></div>
+                  </div>
+                </div>
+                <div class="m-channels">
+                  <span><b>ESPN 4</b></span>
+                  <span><b>DISNEY+</b></span>
+                </div>
+              </article>
+              <article class="match" data-slot="j3" data-ts="1796144400" data-status="final">
+                <div class="m-head"><p><b>Copa</b></p></div>
+                <div class="m-body">
+                  <div class="m-time"><strong>14:00</strong> <small>FIM</small></div>
+                  <div class="m-teams">
+                    <div class="m-team "><span class="m-name">Coritiba</span><span class="m-score">2</span></div>
+                    <div class="m-team "><span class="m-name">Flamengo</span><span class="m-score">2</span></div>
+                  </div>
+                </div>
+              </article>
+            </div>
+        """.trimIndent()
+
+        val matches = BestCineTvMatchesParser.parseFutebolNaTvHtml(html)
+        assertEquals(3, matches.size)
+
+        val live = matches[0]
+        assertEquals("fnt/j1", live.id)
+        assertEquals(BestCineMatchState.LIVE, live.state)
+        assertEquals("49'", live.statusLabel)
+        assertEquals("Brasileirão Série A", live.league)
+        assertEquals("Internacional", live.home?.name)
+        assertEquals("1", live.home?.score)
+        assertEquals("RB Bragantino", live.away?.name)
+        assertEquals(listOf("Premiere 2", "SporTV", "YouTube (CazéTV)"), live.broadcasts)
+
+        val upcoming = matches[1]
+        assertEquals(BestCineMatchState.UPCOMING, upcoming.state)
+        assertEquals("17:00", upcoming.kickoffLabel)
+        assertEquals(listOf("ESPN 4", "Disney+"), upcoming.broadcasts)
+
+        val finished = matches[2]
+        assertEquals(BestCineMatchState.FINISHED, finished.state)
+        assertEquals("FIM", finished.statusLabel)
+        assertEquals("2", finished.home?.score)
+    }
+
+    @Test
+    fun matchesBroadcastNamesAgainstUserChannels() {
+        val channels = listOf(
+            BestCineTvChannel("bc_1", "ESPN 4 FHD", "Canais | Esportes", null, null, ""),
+            BestCineTvChannel("bc_2", "SporTV HD", "Canais | Esportes", null, null, ""),
+            BestCineTvChannel("bc_3", "Globo SP", "Canais | Abertos", null, null, ""),
+            BestCineTvChannel("bc_4", "CazéTV HD", "Canais | CazéTV", null, null, ""),
+        )
+
+        assertEquals("bc_1", BestCineTvMatchesParser.findMatchingChannel(channels, "ESPN 4")?.id)
+        assertEquals("bc_2", BestCineTvMatchesParser.findMatchingChannel(channels, "SporTV")?.id)
+        assertEquals("bc_3", BestCineTvMatchesParser.findMatchingChannel(channels, "Globo")?.id)
+        assertEquals("bc_4", BestCineTvMatchesParser.findMatchingChannel(channels, "YouTube (CazéTV)")?.id)
+        assertNull(BestCineTvMatchesParser.findMatchingChannel(channels, "Disney+"))
+    }
+
+    @Test
+    fun parsesEspnScoreboardAndMatchesEpgChannels() {
+        val jsonPayload = """
+            {
+              "leagues": [{"logos": [{"href": "https://cdn.example/bra.png"}]}],
+              "events": [{
+                "id": "777",
+                "name": "São Paulo vs Grêmio",
+                "date": "2026-12-01T23:00:00Z",
+                "status": {"type": {"state": "in", "shortDetail": "67'"}},
+                "competitions": [{
+                  "competitors": [
+                    {"homeAway": "home", "score": "2", "team": {"shortDisplayName": "São Paulo", "abbreviation": "SAO", "logo": "https://cdn.example/sp.png"}},
+                    {"homeAway": "away", "score": "1", "team": {"shortDisplayName": "Grêmio", "abbreviation": "GRE", "logo": "https://cdn.example/gre.png"}}
+                  ],
+                  "broadcasts": [{"market": "national", "names": ["Premiere"]}]
+                }]
+              }]
+            }
+        """.trimIndent()
+
+        val matches = BestCineTvMatchesParser.parseEspnScoreboardJson("soccer/bra.1", "Brasileirão Série A", jsonPayload)
+        assertEquals(1, matches.size)
+        val match = matches.first()
+        assertEquals("soccer/bra.1/777", match.id)
+        assertEquals("20:00", match.kickoffLabel)
+        assertEquals("2", match.home?.score)
+        assertEquals(listOf("Premiere"), match.broadcasts)
+
+        val channels = listOf(
+            BestCineTvChannel("bc_p", "Premiere Clube", "Canais | Premiere", null, null, "Agora (19:45-22:00): São Paulo x Grêmio"),
+            BestCineTvChannel("bc_n", "Globo News", "Canais | Notícias", null, null, "Agora (19:00-21:00): São Paulo e Grêmio na política"),
+        )
+        val epgHits = BestCineTvMatchesParser.findEpgChannelsForMatch(channels, match)
+        assertEquals(1, epgHits.size)
+        assertNotNull(epgHits.firstOrNull { it.id == "bc_p" })
+        assertTrue(epgHits.none { it.id == "bc_n" })
+    }
+}

@@ -1,0 +1,200 @@
+package com.nuvio.app.features.simkl
+
+import com.nuvio.app.core.storage.ProfileScopedKey
+import com.nuvio.app.features.plugins.cryptointerop.CC_SHA256
+import com.nuvio.app.features.plugins.cryptointerop.CC_SHA256_DIGEST_LENGTH
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.get
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.refTo
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.value
+import platform.CoreFoundation.CFDataCreate
+import platform.CoreFoundation.CFDataGetBytePtr
+import platform.CoreFoundation.CFDataGetLength
+import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFDictionaryCreateMutable
+import platform.CoreFoundation.CFDictionarySetValue
+import platform.CoreFoundation.CFMutableDictionaryRef
+import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFStringCreateWithCString
+import platform.CoreFoundation.CFTypeRefVar
+import platform.CoreFoundation.kCFBooleanTrue
+import platform.CoreFoundation.kCFStringEncodingUTF8
+import platform.Foundation.NSDate
+import platform.Foundation.NSUserDefaults
+import platform.Foundation.timeIntervalSince1970
+import platform.Security.SecItemAdd
+import platform.Security.SecItemCopyMatching
+import platform.Security.SecItemDelete
+import platform.Security.SecRandomCopyBytes
+import platform.Security.errSecItemNotFound
+import platform.Security.errSecSuccess
+import platform.Security.kSecAttrAccessible
+import platform.Security.kSecAttrAccessibleAfterFirstUnlock
+import platform.Security.kSecAttrAccount
+import platform.Security.kSecAttrService
+import platform.Security.kSecClass
+import platform.Security.kSecClassGenericPassword
+import platform.Security.kSecMatchLimit
+import platform.Security.kSecMatchLimitOne
+import platform.Security.kSecRandomDefault
+import platform.Security.kSecReturnData
+import platform.Security.kSecValueData
+
+internal actual object SimklPlatformClock {
+    actual fun nowEpochMs(): Long = (NSDate().timeIntervalSince1970 * 1_000.0).toLong()
+}
+
+internal actual object SimklPkceCrypto {
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun secureRandomBytes(size: Int): ByteArray {
+        require(size > 0)
+        val bytes = ByteArray(size)
+        val status = SecRandomCopyBytes(kSecRandomDefault, size.toULong(), bytes.refTo(0))
+        check(status == errSecSuccess) { "Secure random generation failed" }
+        return bytes
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun sha256(value: ByteArray): ByteArray {
+        require(value.isNotEmpty())
+        val output = UByteArray(CC_SHA256_DIGEST_LENGTH.toInt())
+        CC_SHA256(value.refTo(0), value.size.toUInt(), output.refTo(0))
+        return ByteArray(output.size) { index -> output[index].toByte() }
+    }
+}
+
+internal actual object SimklAuthStorage {
+    private const val METADATA_KEY = "simkl_auth_metadata"
+    private const val ACCESS_TOKEN_KEY = "simkl_access_token"
+    private const val CODE_VERIFIER_KEY = "simkl_code_verifier"
+    private const val KEYCHAIN_SERVICE = "com.nuvio.media.simkl"
+
+    actual fun loadMetadataPayload(): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of(METADATA_KEY))
+
+    actual fun saveMetadataPayload(payload: String) {
+        NSUserDefaults.standardUserDefaults.setObject(payload, forKey = ProfileScopedKey.of(METADATA_KEY))
+    }
+
+    actual fun loadAccessToken(): String? = loadPersistedSecret(ACCESS_TOKEN_KEY)
+
+    actual fun saveAccessToken(value: String?) = savePersistedSecret(ACCESS_TOKEN_KEY, value)
+
+    actual fun loadCodeVerifier(): String? = loadPersistedSecret(CODE_VERIFIER_KEY)
+
+    actual fun saveCodeVerifier(value: String?) = savePersistedSecret(CODE_VERIFIER_KEY, value)
+
+    actual fun removeProfile(profileId: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(ProfileScopedKey.of(METADATA_KEY, profileId))
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(ProfileScopedKey.of(ACCESS_TOKEN_KEY, profileId))
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(ProfileScopedKey.of(CODE_VERIFIER_KEY, profileId))
+        runCatching { deleteKeychainValue(ACCESS_TOKEN_KEY, profileId) }
+        runCatching { deleteKeychainValue(CODE_VERIFIER_KEY, profileId) }
+    }
+
+    // Persiste em NSUserDefaults (sobrevive a atualizações via SideStore/AltStore/Sideloadly/TrollStore
+    // mesmo quando o Team ID ou entitlements do Keychain mudam) e espelha no Keychain como camada extra.
+    private fun loadPersistedSecret(key: String): String? {
+        val defaultsKey = ProfileScopedKey.of(key)
+        val fromDefaults = NSUserDefaults.standardUserDefaults
+            .stringForKey(defaultsKey)
+            ?.takeIf(String::isNotBlank)
+        if (fromDefaults != null) return fromDefaults
+
+        val fromKeychain = runCatching { loadKeychainValue(key) }
+            .getOrNull()
+            ?.takeIf(String::isNotBlank)
+        if (fromKeychain != null) {
+            NSUserDefaults.standardUserDefaults.setObject(fromKeychain, forKey = defaultsKey)
+        }
+        return fromKeychain
+    }
+
+    private fun savePersistedSecret(key: String, value: String?) {
+        val defaultsKey = ProfileScopedKey.of(key)
+        if (value.isNullOrBlank()) {
+            NSUserDefaults.standardUserDefaults.removeObjectForKey(defaultsKey)
+        } else {
+            NSUserDefaults.standardUserDefaults.setObject(value, forKey = defaultsKey)
+        }
+        runCatching { saveKeychainValue(key, value) }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun loadKeychainValue(key: String): String? = withKeychainQuery(key) { query ->
+        CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue)
+        CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne)
+        memScoped {
+            val result = alloc<CFTypeRefVar>()
+            val status = SecItemCopyMatching(query, result.ptr)
+            if (status == errSecItemNotFound) return@memScoped null
+            if (status != errSecSuccess) return@memScoped null
+            val data: CFDataRef = result.value?.reinterpret() ?: return@memScoped null
+            try {
+                val length = CFDataGetLength(data).toInt()
+                val bytes = CFDataGetBytePtr(data) ?: return@memScoped null
+                ByteArray(length) { index -> bytes[index].toByte() }.decodeToString()
+            } finally {
+                CFRelease(data)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun saveKeychainValue(key: String, value: String?) {
+        deleteKeychainValue(key)
+        if (value.isNullOrBlank()) return
+        withKeychainQuery(key) { query ->
+            val bytes = value.encodeToByteArray().toUByteArray()
+            val data = CFDataCreate(null, bytes.refTo(0), bytes.size.toLong())
+                ?: error("Unable to encode Simkl credential")
+            try {
+                CFDictionarySetValue(query, kSecValueData, data)
+                CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlock)
+                SecItemAdd(query, null)
+            } finally {
+                CFRelease(data)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun deleteKeychainValue(key: String, profileId: Int? = null) {
+        withKeychainQuery(key, profileId) { query -> SecItemDelete(query) }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private inline fun <T> withKeychainQuery(
+        key: String,
+        profileId: Int? = null,
+        block: (CFMutableDictionaryRef) -> T,
+    ): T {
+        val service = CFStringCreateWithCString(null, KEYCHAIN_SERVICE, kCFStringEncodingUTF8)
+            ?: error("Unable to encode Keychain service")
+        val account = CFStringCreateWithCString(
+            null,
+            profileId?.let { id -> ProfileScopedKey.of(key, id) } ?: ProfileScopedKey.of(key),
+            kCFStringEncodingUTF8,
+        ) ?: error("Unable to encode Keychain account")
+        val query = CFDictionaryCreateMutable(
+            allocator = null,
+            capacity = 0L,
+            keyCallBacks = null,
+            valueCallBacks = null,
+        ) ?: error("Unable to create Keychain query")
+        try {
+            CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword)
+            CFDictionarySetValue(query, kSecAttrService, service)
+            CFDictionarySetValue(query, kSecAttrAccount, account)
+            return block(query)
+        } finally {
+            CFRelease(query)
+            CFRelease(account)
+            CFRelease(service)
+        }
+    }
+}

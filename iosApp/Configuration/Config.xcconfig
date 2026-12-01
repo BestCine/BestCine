@@ -1,0 +1,6 @@
+#include? "Version.xcconfig"
+
+TEAM_ID=
+
+PRODUCT_NAME=BestCine
+PRODUCT_BUNDLE_IDENTIFIER=com.bestcine.app
