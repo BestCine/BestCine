@@ -1,5 +1,6 @@
 package com.nuvio.app.bestcine.tv
 
+import com.nuvio.app.bestcine.bestCineCurrentTimeMillis
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.addons.httpGetTextWithHeaders
 import kotlinx.coroutines.async
@@ -20,9 +21,10 @@ private const val ESPN_SCOREBOARD_BASE_URL = "https://site.api.espn.com/apis/sit
 private data class EspnLeagueSpec(
     val path: String,
     val label: String,
+    val category: BestCineSportCategory = BestCineSportCategory.FUTEBOL,
 )
 
-private val ESPN_LEAGUES = listOf(
+private val ESPN_SOCCER_LEAGUES = listOf(
     EspnLeagueSpec("soccer/bra.1", "Brasileirão Série A"),
     EspnLeagueSpec("soccer/bra.2", "Brasileirão Série B"),
     EspnLeagueSpec("soccer/bra.copa_do_brazil", "Copa do Brasil"),
@@ -36,6 +38,16 @@ private val ESPN_LEAGUES = listOf(
     EspnLeagueSpec("soccer/ger.1", "Bundesliga"),
     EspnLeagueSpec("soccer/fra.1", "Ligue 1"),
     EspnLeagueSpec("soccer/ksa.1", "Saudi Pro League"),
+)
+
+private val ESPN_MULTI_SPORT_LEAGUES = listOf(
+    EspnLeagueSpec("basketball/nba", "NBA", BestCineSportCategory.BASQUETE),
+    EspnLeagueSpec("basketball/wnba", "WNBA", BestCineSportCategory.BASQUETE),
+    EspnLeagueSpec("mma/ufc", "UFC", BestCineSportCategory.LUTAS),
+    EspnLeagueSpec("racing/f1", "Fórmula 1", BestCineSportCategory.AUTOMOBILISMO),
+    EspnLeagueSpec("football/nfl", "NFL", BestCineSportCategory.FUTEBOL_AMERICANO),
+    EspnLeagueSpec("tennis/atp", "ATP Tênis", BestCineSportCategory.TENIS),
+    EspnLeagueSpec("tennis/wta", "WTA Tênis", BestCineSportCategory.TENIS),
 )
 
 internal object BestCineTvMatchesParser {
@@ -62,7 +74,7 @@ internal object BestCineTvMatchesParser {
         "^(1|br|brasil|sp|rj|mg|rs|pr|sc|ba|pe|ce|df|go|es|am|pa|nordeste|minas|nacional|saopaulo|riodejaneiro|tv|oficial)$",
     )
     private val SPORTS_CHANNEL_HINT_REGEX = Regex(
-        "esport|sport|futebol|sportv|premiere|espn|caze|combate|tnt|band|globo|sbt|record|dazn|nba|ufc|disney|paramount",
+        "esport|sport|futebol|sportv|premiere|espn|caze|combate|tnt|band|globo|sbt|record|dazn|nba|ufc|disney|paramount|redetv|prime",
     )
     private val NON_SPORTS_CHANNEL_HINT_REGEX = Regex(
         "globo\\s*news|band\\s*news|cnn|noticias|jornal",
@@ -74,30 +86,53 @@ internal object BestCineTvMatchesParser {
         "city", "united", "sao", "santa", "santo", "novo", "nova", "rb",
     )
 
-    suspend fun fetchDailyMatches(): BestCineMatchesResult {
-        val fntMatches = runCatching {
-            val html = httpGetTextWithHeaders(
-                url = FUTEBOL_NA_TV_URL,
-                headers = mapOf(
-                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language" to "pt-BR,pt;q=0.9,en;q=0.8",
-                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 BestCine/1.0",
-                ),
-            )
-            parseFutebolNaTvHtml(html)
-        }.getOrNull().orEmpty()
-
-        if (fntMatches.isNotEmpty()) {
-            return BestCineMatchesResult(
-                matches = fntMatches,
-                source = BestCineMatchesSource.FUTEBOL_NA_TV,
+    suspend fun fetchDailyMatches(nowEpochMs: Long = bestCineCurrentTimeMillis()): BestCineMatchesResult = coroutineScope {
+        val fntDeferred = async {
+            runCatching {
+                val html = httpGetTextWithHeaders(
+                    url = FUTEBOL_NA_TV_URL,
+                    headers = mapOf(
+                        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Accept-Language" to "pt-BR,pt;q=0.9,en;q=0.8",
+                        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 BestCine/1.0",
+                    ),
+                )
+                parseFutebolNaTvHtml(html)
+            }.getOrNull().orEmpty()
+        }
+        val multiSportDeferred = async {
+            fetchEspnLeagues(
+                leagues = ESPN_MULTI_SPORT_LEAGUES,
+                filterTodayOrLive = true,
+                nowEpochMs = nowEpochMs,
             )
         }
 
-        val espnMatches = fetchEspnFallbackMatches()
-        if (espnMatches.isNotEmpty()) {
-            return BestCineMatchesResult(
-                matches = espnMatches,
+        val fntMatches = fntDeferred.await()
+        val multiSportMatches = multiSportDeferred.await()
+
+        if (fntMatches.isNotEmpty()) {
+            val combined = sortMatches(fntMatches + multiSportMatches)
+            val source = if (multiSportMatches.isNotEmpty()) {
+                BestCineMatchesSource.FUTEBOL_NA_TV_AND_ESPN
+            } else {
+                BestCineMatchesSource.FUTEBOL_NA_TV
+            }
+            return@coroutineScope BestCineMatchesResult(
+                matches = combined,
+                source = source,
+            )
+        }
+
+        val espnSoccerMatches = fetchEspnLeagues(
+            leagues = ESPN_SOCCER_LEAGUES,
+            filterTodayOrLive = false,
+            nowEpochMs = nowEpochMs,
+        )
+        val combinedFallback = sortMatches(espnSoccerMatches + multiSportMatches)
+        if (combinedFallback.isNotEmpty()) {
+            return@coroutineScope BestCineMatchesResult(
+                matches = combinedFallback,
                 source = BestCineMatchesSource.ESPN,
             )
         }
@@ -105,15 +140,30 @@ internal object BestCineTvMatchesParser {
         throw IllegalStateException("Não foi possível carregar os jogos de hoje no momento.")
     }
 
-    private suspend fun fetchEspnFallbackMatches(): List<BestCineSportsMatch> = coroutineScope {
-        ESPN_LEAGUES.map { spec ->
+    private suspend fun fetchEspnLeagues(
+        leagues: List<EspnLeagueSpec>,
+        filterTodayOrLive: Boolean,
+        nowEpochMs: Long,
+    ): List<BestCineSportsMatch> = coroutineScope {
+        leagues.map { spec ->
             async {
                 runCatching {
                     val payload = httpGetText("$ESPN_SCOREBOARD_BASE_URL/${spec.path}/scoreboard")
-                    parseEspnScoreboardJson(spec.path, spec.label, payload)
+                    parseEspnScoreboardJson(
+                        leaguePath = spec.path,
+                        leagueLabel = spec.label,
+                        payload = payload,
+                        sportCategory = spec.category,
+                        filterTodayOrLive = filterTodayOrLive,
+                        nowEpochMs = nowEpochMs,
+                    )
                 }.getOrDefault(emptyList())
             }
-        }.awaitAll().flatten().sortedWith(
+        }.awaitAll().flatten()
+    }
+
+    private fun sortMatches(matches: List<BestCineSportsMatch>): List<BestCineSportsMatch> =
+        matches.sortedWith(
             compareBy<BestCineSportsMatch>(
                 {
                     when (it.state) {
@@ -126,7 +176,6 @@ internal object BestCineTvMatchesParser {
                 { it.title },
             ),
         )
-    }
 
     internal fun parseFutebolNaTvHtml(html: String): List<BestCineSportsMatch> {
         if (html.isBlank()) return emptyList()
@@ -238,6 +287,9 @@ internal object BestCineTvMatchesParser {
         leaguePath: String,
         leagueLabel: String,
         payload: String,
+        sportCategory: BestCineSportCategory = BestCineSportCategory.FUTEBOL,
+        filterTodayOrLive: Boolean = false,
+        nowEpochMs: Long = bestCineCurrentTimeMillis(),
     ): List<BestCineSportsMatch> {
         val root = json.parseToJsonElement(payload).jsonObject
         val leagueLogo = root["leagues"]
@@ -252,70 +304,223 @@ internal object BestCineTvMatchesParser {
             ?.stringOrNull()
 
         val events = root["events"]?.jsonArrayOrNull().orEmpty()
-        return events.mapNotNull { eventEl ->
-            val event = eventEl.jsonObjectOrNull() ?: return@mapNotNull null
-            val comp = event["competitions"]?.jsonArrayOrNull()?.firstOrNull()?.jsonObjectOrNull()
-                ?: return@mapNotNull null
-            val statusType = (event["status"]?.jsonObjectOrNull() ?: comp["status"]?.jsonObjectOrNull())
-                ?.get("type")
-                ?.jsonObjectOrNull()
-                ?: return@mapNotNull null
+        val parsed = mutableListOf<BestCineSportsMatch>()
 
-            val state = when (statusType["state"]?.stringOrNull()?.lowercase()) {
-                "in" -> BestCineMatchState.LIVE
-                "post" -> BestCineMatchState.FINISHED
-                else -> BestCineMatchState.UPCOMING
-            }
-            val startMs = event["date"]?.stringOrNull()?.let(::parseIsoUtcMillis) ?: 0L
-            val statusLabel = statusType["shortDetail"]?.stringOrNull()
-                ?: statusType["detail"]?.stringOrNull()
-                ?: ""
-
-            val competitors = comp["competitors"]?.jsonArrayOrNull().orEmpty()
-            val parseSide = { side: String ->
-                val entry = competitors.firstNotNullOfOrNull { item ->
-                    val obj = item.jsonObjectOrNull() ?: return@firstNotNullOfOrNull null
-                    obj.takeIf { it["homeAway"]?.stringOrNull() == side }
+        for (eventEl in events) {
+            val event = eventEl.jsonObjectOrNull() ?: continue
+            val directComps = event["competitions"]?.jsonArrayOrNull().orEmpty()
+                .mapNotNull { it.jsonObjectOrNull() }
+            val groupedComps = event["groupings"]?.jsonArrayOrNull().orEmpty()
+                .flatMap { grpEl ->
+                    grpEl.jsonObjectOrNull()?.get("competitions")?.jsonArrayOrNull().orEmpty()
+                        .mapNotNull { it.jsonObjectOrNull() }
                 }
-                val teamObj = entry?.get("team")?.jsonObjectOrNull()
-                if (teamObj != null) {
-                    val name = teamObj["shortDisplayName"]?.stringOrNull()
-                        ?: teamObj["displayName"]?.stringOrNull()
-                        ?: teamObj["name"]?.stringOrNull()
-                    if (!name.isNullOrBlank()) {
-                        val short = teamObj["abbreviation"]?.stringOrNull() ?: name
-                        val logo = teamObj["logo"]?.stringOrNull()
-                            ?: teamObj["logos"]?.jsonArrayOrNull()?.firstOrNull()?.jsonObjectOrNull()?.get("href")?.stringOrNull()
-                        val score = if (state != BestCineMatchState.UPCOMING) {
-                            entry["score"]?.stringOrNull()
-                        } else {
-                            null
-                        }
-                        BestCineSportsTeam(name = name, shortName = short, logoUrl = logo, score = score)
-                    } else null
-                } else null
+            val competitions = when {
+                sportCategory == BestCineSportCategory.LUTAS ||
+                    sportCategory == BestCineSportCategory.AUTOMOBILISMO -> directComps
+                directComps.isNotEmpty() -> listOf(directComps.first())
+                groupedComps.isNotEmpty() -> groupedComps
+                else -> emptyList()
             }
 
-            val home = parseSide("home")
-            val away = parseSide("away")
-            val title = event["name"]?.stringOrNull() ?: event["shortName"]?.stringOrNull() ?: ""
-            val broadcasts = parseEspnBroadcasts(comp)
-            val id = event["id"]?.stringOrNull().orEmpty()
+            for (comp in competitions) {
+                val statusType = (comp["status"]?.jsonObjectOrNull() ?: event["status"]?.jsonObjectOrNull())
+                    ?.get("type")
+                    ?.jsonObjectOrNull()
+                    ?: continue
 
-            BestCineSportsMatch(
-                id = "$leaguePath/$id",
-                league = leagueLabel,
-                leagueLogoUrl = leagueLogo,
-                title = title,
-                kickoffMs = startMs,
-                kickoffLabel = if (startMs > 0L) formatBrtHourMinute(startMs) else "",
-                state = state,
-                statusLabel = statusLabel,
-                home = home,
-                away = away,
-                broadcasts = broadcasts,
-            )
+                val state = when (statusType["state"]?.stringOrNull()?.lowercase()) {
+                    "in" -> BestCineMatchState.LIVE
+                    "post" -> BestCineMatchState.FINISHED
+                    else -> BestCineMatchState.UPCOMING
+                }
+                val startMs = (comp["date"]?.stringOrNull() ?: event["date"]?.stringOrNull())
+                    ?.let(::parseIsoUtcMillis) ?: 0L
+                if (filterTodayOrLive && !isBrtTodayOrLive(startMs, state, nowEpochMs)) {
+                    continue
+                }
+
+                val statusLabel = statusType["shortDetail"]?.stringOrNull()
+                    ?: statusType["detail"]?.stringOrNull()
+                    ?: ""
+
+                val competitors = comp["competitors"]?.jsonArrayOrNull().orEmpty()
+                    .mapNotNull { it.jsonObjectOrNull() }
+
+                val (home, away, resolvedTitle) = resolveEspnSidesAndTitle(
+                    sportCategory = sportCategory,
+                    event = event,
+                    comp = comp,
+                    competitors = competitors,
+                    state = state,
+                )
+                if (home == null && away == null && resolvedTitle.isBlank()) continue
+
+                val rawBroadcasts = parseEspnBroadcasts(comp)
+                val broadcasts = if (sportCategory == BestCineSportCategory.FUTEBOL) {
+                    rawBroadcasts
+                } else {
+                    resolveBrBroadcastsForSport(sportCategory, rawBroadcasts)
+                }
+
+                val eventId = event["id"]?.stringOrNull().orEmpty()
+                val compId = comp["id"]?.stringOrNull().orEmpty()
+                val matchId = if (compId.isNotEmpty() && compId != eventId) {
+                    "$leaguePath/$eventId/$compId"
+                } else {
+                    "$leaguePath/$eventId"
+                }
+                val sessionSuffix = if (sportCategory == BestCineSportCategory.AUTOMOBILISMO) {
+                    localizeF1SessionLabel(comp["type"]?.jsonObjectOrNull()?.get("abbreviation")?.stringOrNull())
+                } else {
+                    null
+                }
+                val finalLeague = if (!sessionSuffix.isNullOrBlank()) {
+                    "$leagueLabel · $sessionSuffix"
+                } else {
+                    leagueLabel
+                }
+
+                parsed += BestCineSportsMatch(
+                    id = matchId,
+                    league = finalLeague,
+                    leagueLogoUrl = leagueLogo,
+                    title = resolvedTitle,
+                    kickoffMs = startMs,
+                    kickoffLabel = if (startMs > 0L) formatBrtHourMinute(startMs) else "",
+                    state = state,
+                    statusLabel = statusLabel,
+                    home = home,
+                    away = away,
+                    broadcasts = broadcasts,
+                    sportCategory = sportCategory,
+                )
+            }
         }
+        return parsed
+    }
+
+    private fun resolveEspnSidesAndTitle(
+        sportCategory: BestCineSportCategory,
+        event: JsonObject,
+        comp: JsonObject,
+        competitors: List<JsonObject>,
+        state: BestCineMatchState,
+    ): Triple<BestCineSportsTeam?, BestCineSportsTeam?, String> {
+        val baseTitle = event["shortName"]?.stringOrNull()
+            ?: event["name"]?.stringOrNull()
+            ?: ""
+
+        if (sportCategory == BestCineSportCategory.AUTOMOBILISMO) {
+            val eventLabel = event["name"]?.stringOrNull() ?: baseTitle
+            val leader = competitors.firstOrNull()?.let { parseEspnCompetitor(it, state) }
+            val gpRow = BestCineSportsTeam(
+                name = eventLabel.ifBlank { "Fórmula 1" },
+                shortName = baseTitle.ifBlank { "F1" },
+                logoUrl = leader?.logoUrl,
+                score = if (state != BestCineMatchState.UPCOMING && leader != null) "Líder: ${leader.shortName}" else null,
+            )
+            return Triple(gpRow, null, eventLabel)
+        }
+
+        val homeEntry = competitors.firstOrNull { it["homeAway"]?.stringOrNull() == "home" }
+            ?: competitors.getOrNull(0)
+        val awayEntry = competitors.firstOrNull { it["homeAway"]?.stringOrNull() == "away" }
+            ?: competitors.getOrNull(1)?.takeIf { it != homeEntry }
+
+        val home = homeEntry?.let { parseEspnCompetitor(it, state) }
+        val away = awayEntry?.let { parseEspnCompetitor(it, state) }
+        val title = when {
+            home != null && away != null -> "${home.name} vs ${away.name}"
+            baseTitle.isNotBlank() -> baseTitle
+            else -> comp["type"]?.jsonObjectOrNull()?.get("text")?.stringOrNull().orEmpty()
+        }
+        return Triple(home, away, title)
+    }
+
+    private fun parseEspnCompetitor(
+        entry: JsonObject,
+        state: BestCineMatchState,
+    ): BestCineSportsTeam? {
+        val teamObj = entry["team"]?.jsonObjectOrNull()
+        if (teamObj != null) {
+            val name = teamObj["shortDisplayName"]?.stringOrNull()
+                ?: teamObj["displayName"]?.stringOrNull()
+                ?: teamObj["name"]?.stringOrNull()
+                ?: return null
+            val short = teamObj["abbreviation"]?.stringOrNull() ?: name
+            val logo = teamObj["logo"]?.stringOrNull()
+                ?: teamObj["logos"]?.jsonArrayOrNull()?.firstOrNull()?.jsonObjectOrNull()?.get("href")?.stringOrNull()
+            val score = if (state != BestCineMatchState.UPCOMING) {
+                entry["score"]?.stringOrNull()
+            } else {
+                null
+            }
+            return BestCineSportsTeam(name = name, shortName = short, logoUrl = logo, score = score)
+        }
+
+        val athleteObj = entry["athlete"]?.jsonObjectOrNull() ?: return null
+        val name = athleteObj["displayName"]?.stringOrNull()
+            ?: athleteObj["shortName"]?.stringOrNull()
+            ?: return null
+        val short = athleteObj["shortName"]?.stringOrNull() ?: name
+        val logo = athleteObj["flag"]?.jsonObjectOrNull()?.get("href")?.stringOrNull()
+            ?: athleteObj["headshot"]?.jsonObjectOrNull()?.get("href")?.stringOrNull()
+        val score = when {
+            state == BestCineMatchState.UPCOMING -> null
+            entry["winner"]?.jsonPrimitive?.contentOrNull == "true" -> "V"
+            else -> entry["score"]?.stringOrNull()
+        }
+        return BestCineSportsTeam(name = name, shortName = short, logoUrl = logo, score = score)
+    }
+
+    private fun localizeF1SessionLabel(abbr: String?): String? = when (abbr?.uppercase()) {
+        "FP1" -> "Treino Livre 1"
+        "FP2" -> "Treino Livre 2"
+        "FP3" -> "Treino Livre 3"
+        "QUAL", "QUALI", "Q" -> "Classificação"
+        "SR", "SPRINT" -> "Sprint"
+        "RACE" -> "Corrida"
+        else -> abbr?.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveBrBroadcastsForSport(
+        sportCategory: BestCineSportCategory,
+        espnBroadcasts: List<String>,
+    ): List<String> {
+        val defaults = when (sportCategory) {
+            BestCineSportCategory.BASQUETE -> listOf("ESPN", "ESPN 2", "BandSports")
+            BestCineSportCategory.LUTAS -> listOf("UFC Fight Pass", "Combate", "Band")
+            BestCineSportCategory.AUTOMOBILISMO -> listOf("Band", "BandSports")
+            BestCineSportCategory.FUTEBOL_AMERICANO -> listOf("ESPN", "ESPN 2", "RedeTV", "CazéTV")
+            BestCineSportCategory.TENIS -> listOf("ESPN", "ESPN 2", "ESPN 3")
+            BestCineSportCategory.FUTEBOL -> emptyList()
+        }
+        val filteredEspn = espnBroadcasts.filter { raw ->
+            val lower = raw.lowercase()
+            SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(lower)
+        }
+        val merged = linkedSetOf<String>()
+        merged.addAll(defaults)
+        merged.addAll(filteredEspn)
+        return merged.toList()
+    }
+
+    private fun isBrtTodayOrLive(
+        utcMillis: Long,
+        state: BestCineMatchState,
+        nowEpochMs: Long,
+    ): Boolean {
+        if (state == BestCineMatchState.LIVE) return true
+        if (utcMillis <= 0L) return false
+        return brtEpochDay(utcMillis) == brtEpochDay(nowEpochMs)
+    }
+
+    private fun brtEpochDay(utcMillis: Long): Long {
+        val shifted = utcMillis - 3L * 3_600_000L
+        var q = shifted / 86_400_000L
+        if (shifted < 0L && q * 86_400_000L != shifted) q--
+        return q
     }
 
     private fun parseEspnBroadcasts(comp: JsonObject): List<String> {

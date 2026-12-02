@@ -134,4 +134,125 @@ class BestCineTvMatchesParserTest {
         assertNotNull(epgHits.firstOrNull { it.id == "bc_p" })
         assertTrue(epgHits.none { it.id == "bc_n" })
     }
+
+    @Test
+    fun parsesMultiSportNbaUfcAndF1FilteringByBrtTodayOrLive() {
+        // 2026-12-02 15:00Z == 12:00 BRT
+        val nowMs = 1796223600_000L
+
+        val nbaPayload = """
+            {
+              "events": [
+                {
+                  "id": "nba1",
+                  "name": "Pistons vs Celtics",
+                  "date": "2026-12-02T23:30:00Z",
+                  "status": {"type": {"state": "pre", "shortDetail": "20:30"}},
+                  "competitions": [{
+                    "competitors": [
+                      {"homeAway": "home", "team": {"shortDisplayName": "Pistons", "abbreviation": "DET"}},
+                      {"homeAway": "away", "team": {"shortDisplayName": "Celtics", "abbreviation": "BOS"}}
+                    ]
+                  }]
+                },
+                {
+                  "id": "nba_tomorrow",
+                  "name": "Lakers vs Heat",
+                  "date": "2026-12-04T01:00:00Z",
+                  "status": {"type": {"state": "pre", "shortDetail": "22:00"}},
+                  "competitions": [{
+                    "competitors": [
+                      {"homeAway": "home", "team": {"shortDisplayName": "Lakers", "abbreviation": "LAL"}},
+                      {"homeAway": "away", "team": {"shortDisplayName": "Heat", "abbreviation": "MIA"}}
+                    ]
+                  }]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val nba = BestCineTvMatchesParser.parseEspnScoreboardJson(
+            leaguePath = "basketball/nba",
+            leagueLabel = "NBA",
+            payload = nbaPayload,
+            sportCategory = BestCineSportCategory.BASQUETE,
+            filterTodayOrLive = true,
+            nowEpochMs = nowMs,
+        )
+        assertEquals(1, nba.size)
+        assertEquals(BestCineSportCategory.BASQUETE, nba.first().sportCategory)
+        assertEquals("Pistons", nba.first().home?.name)
+        assertTrue(nba.first().broadcasts.contains("ESPN"))
+        assertTrue(nba.first().broadcasts.contains("BandSports"))
+
+        val ufcPayload = """
+            {
+              "events": [{
+                "id": "ufc999",
+                "name": "UFC Fight Night",
+                "competitions": [
+                  {
+                    "id": "fight1",
+                    "date": "2026-12-02T22:00:00Z",
+                    "status": {"type": {"state": "in", "shortDetail": "R2 3:10"}},
+                    "competitors": [
+                      {"athlete": {"displayName": "Charles Oliveira", "shortName": "C. Oliveira", "flag": {"href": "https://cdn.example/bra.png"}}},
+                      {"athlete": {"displayName": "Max Holloway", "shortName": "M. Holloway"}}
+                    ]
+                  }
+                ]
+              }]
+            }
+        """.trimIndent()
+
+        val ufc = BestCineTvMatchesParser.parseEspnScoreboardJson(
+            leaguePath = "mma/ufc",
+            leagueLabel = "UFC",
+            payload = ufcPayload,
+            sportCategory = BestCineSportCategory.LUTAS,
+            filterTodayOrLive = true,
+            nowEpochMs = nowMs,
+        )
+        assertEquals(1, ufc.size)
+        assertEquals(BestCineSportCategory.LUTAS, ufc.first().sportCategory)
+        assertEquals("Charles Oliveira", ufc.first().home?.name)
+        assertEquals("Max Holloway", ufc.first().away?.name)
+        assertTrue(ufc.first().broadcasts.contains("UFC Fight Pass"))
+        assertTrue(ufc.first().broadcasts.contains("Combate"))
+
+        val f1Payload = """
+            {
+              "events": [{
+                "id": "f1_1",
+                "name": "Grande Prêmio do Brasil",
+                "shortName": "GP Brasil",
+                "competitions": [
+                  {
+                    "id": "race1",
+                    "date": "2026-12-02T17:00:00Z",
+                    "type": {"abbreviation": "Race"},
+                    "status": {"type": {"state": "pre", "shortDetail": "14:00"}},
+                    "competitors": [
+                      {"athlete": {"displayName": "Gabriel Bortoleto", "shortName": "G. Bortoleto"}}
+                    ]
+                  }
+                ]
+              }]
+            }
+        """.trimIndent()
+
+        val f1 = BestCineTvMatchesParser.parseEspnScoreboardJson(
+            leaguePath = "racing/f1",
+            leagueLabel = "Fórmula 1",
+            payload = f1Payload,
+            sportCategory = BestCineSportCategory.AUTOMOBILISMO,
+            filterTodayOrLive = true,
+            nowEpochMs = nowMs,
+        )
+        assertEquals(1, f1.size)
+        assertEquals(BestCineSportCategory.AUTOMOBILISMO, f1.first().sportCategory)
+        assertEquals("Fórmula 1 · Corrida", f1.first().league)
+        assertEquals("Grande Prêmio do Brasil", f1.first().home?.name)
+        assertEquals(listOf("Band", "BandSports"), f1.first().broadcasts)
+    }
 }

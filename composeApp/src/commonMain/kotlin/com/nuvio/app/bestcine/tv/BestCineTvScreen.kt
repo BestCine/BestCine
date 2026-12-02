@@ -331,15 +331,26 @@ internal fun BestCineTvScreen(
     }
 
     val isMatchesCategory = uiState.selectedCategory == BESTCINE_TV_MATCHES_CATEGORY
-    val filteredMatches = remember(uiState.matchesState.matches, uiState.searchQuery, uiState.categorySearchQuery) {
-        val q = uiState.searchQuery.trim().ifEmpty {
-            val leftQ = uiState.categorySearchQuery.trim()
-            if (leftQ.isEmpty() || BESTCINE_TV_MATCHES_CATEGORY.contains(leftQ, ignoreCase = true) || "futebol".contains(leftQ, ignoreCase = true)) "" else leftQ
-        }
-        if (q.isEmpty()) {
+    val filteredMatches = remember(
+        uiState.matchesState.matches,
+        uiState.matchesState.selectedSportCategory,
+        uiState.searchQuery,
+        uiState.categorySearchQuery,
+    ) {
+        val selectedSport = uiState.matchesState.selectedSportCategory
+        val bySport = if (selectedSport == null) {
             uiState.matchesState.matches
         } else {
-            uiState.matchesState.matches.filter { matchMatchesSearchQuery(it, q) }
+            uiState.matchesState.matches.filter { it.sportCategory == selectedSport }
+        }
+        val q = uiState.searchQuery.trim().ifEmpty {
+            val leftQ = uiState.categorySearchQuery.trim()
+            if (leftQ.isEmpty() || BESTCINE_TV_MATCHES_CATEGORY.contains(leftQ, ignoreCase = true) || "futebol".contains(leftQ, ignoreCase = true) || "esportes".contains(leftQ, ignoreCase = true)) "" else leftQ
+        }
+        if (q.isEmpty()) {
+            bySport
+        } else {
+            bySport.filter { matchMatchesSearchQuery(it, q) }
         }
     }
 
@@ -449,6 +460,11 @@ internal fun BestCineTvScreen(
             .padding(top = animatedTopPadding),
     ) {
         val isCompactMobile = maxWidth < 680.dp
+        val sidebarWidth = when {
+            maxWidth >= 1150.dp -> 265.dp
+            maxWidth >= 900.dp -> 240.dp
+            else -> 210.dp
+        }
 
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -469,6 +485,7 @@ internal fun BestCineTvScreen(
                         matchesHasLoadedOnce = uiState.matchesState.hasLoadedOnce,
                         onCategorySearchChange = BestCineTvRepository::setCategorySearchQuery,
                         onSelectCategory = BestCineTvRepository::setSelectedCategory,
+                        width = sidebarWidth,
                     )
 
                     VerticalDivider(
@@ -776,6 +793,7 @@ internal fun BestCineTvScreen(
                         openingChannelId = uiState.openingChannelId,
                         isCompactMobile = isCompactMobile,
                         bottomOverlayPadding = bottomNavOverlayPadding,
+                        onSelectSportCategory = BestCineTvRepository::setSelectedSportCategory,
                         onRetry = {
                             scope.launch { BestCineTvRepository.ensureMatchesLoaded(forceRefresh = true) }
                         },
@@ -931,12 +949,13 @@ private fun BestCineTvCategoriesSidebar(
     matchesHasLoadedOnce: Boolean,
     onCategorySearchChange: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
+    width: Dp = 260.dp,
 ) {
     val tokens = MaterialTheme.nuvio
 
     Column(
         modifier = Modifier
-            .width(210.dp)
+            .width(width)
             .fillMaxHeight()
             .background(Color(0xFF0A0E18))
             .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1274,7 +1293,15 @@ private fun BestCineTvSplitPlayerLayout(
         modifier = Modifier.fillMaxSize(),
     ) {
         val workspaceWidth = maxWidth
-        val channelListWidth = (workspaceWidth * 0.36f).coerceIn(305.dp, 390.dp)
+        val workspaceHeight = maxHeight
+        val framePaddingTarget = if (isDesktop) 8.dp else 4.dp
+        val desiredPreviewHeight = (workspaceHeight * 0.57f).coerceIn(220.dp, 540.dp)
+        val idealRightPaneWidth = ((desiredPreviewHeight - framePaddingTarget * 2).coerceAtLeast(180.dp) * 16f / 9f) +
+            framePaddingTarget * 2
+        val minChannelListWidth = (workspaceWidth * 0.34f).coerceIn(290.dp, 360.dp)
+        val maxChannelListWidth = (workspaceWidth * 0.58f).coerceIn(420.dp, 700.dp)
+        val channelListWidth = (workspaceWidth - rowSpacing - idealRightPaneWidth)
+            .coerceIn(minChannelListWidth, maxChannelListWidth)
         Row(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(rowSpacing),
@@ -1429,15 +1456,27 @@ private fun BestCineTvSplitPlayerLayout(
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
-            val previewHeight = if (isCompactMobile) {
+            val (previewWidth, previewHeight) = if (isCompactMobile) {
                 val aspectTarget = (maxWidth * 9f / 16f).coerceIn(180.dp, 230.dp)
                 val maxAllowedForEpg = ((maxHeight - bottomOverlayPadding) * 0.38f).coerceAtLeast(168.dp)
-                minOf(aspectTarget, maxAllowedForEpg)
+                maxWidth to minOf(aspectTarget, maxAllowedForEpg)
             } else {
-                val aspectTarget = maxWidth * 9f / 16f
-                val maxAllowedForEpg = (maxHeight * 0.49f).coerceIn(245.dp, 385.dp)
-                minOf(aspectTarget, maxAllowedForEpg).coerceAtLeast(240.dp)
+                val maxAllowedHeight = (maxHeight * 0.57f).coerceIn(220.dp, 540.dp)
+                val maxInnerWidth = (maxWidth - framePaddingTarget * 2).coerceAtLeast(160.dp)
+                val maxInnerHeight = (maxAllowedHeight - framePaddingTarget * 2).coerceAtLeast(140.dp)
+                val heightForFullWidth = maxInnerWidth * 9f / 16f
+                val (innerW, innerH) = if (heightForFullWidth <= maxInnerHeight) {
+                    maxInnerWidth to heightForFullWidth
+                } else {
+                    (maxInnerHeight * 16f / 9f) to maxInnerHeight
+                }
+                (innerW + framePaddingTarget * 2) to (innerH + framePaddingTarget * 2)
             }
+            val animatedPlayerWidth by animateDpAsState(
+                targetValue = if (isFullscreen) maxWidth else previewWidth,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                label = "tv_player_width",
+            )
             val animatedPlayerHeight by animateDpAsState(
                 targetValue = if (isFullscreen) maxHeight else previewHeight,
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
@@ -1457,7 +1496,7 @@ private fun BestCineTvSplitPlayerLayout(
                 label = "tv_player_inner_corner_radius",
             )
             val animatedFramePadding by animateDpAsState(
-                targetValue = if (isFullscreen) 0.dp else if (isDesktop) 8.dp else 4.dp,
+                targetValue = if (isFullscreen) 0.dp else framePaddingTarget,
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "tv_player_frame_padding",
             )
@@ -1466,18 +1505,13 @@ private fun BestCineTvSplitPlayerLayout(
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "tv_player_column_spacing",
             )
-            // No preview, preenche toda a largura da moldura sem barras pretas nas laterais;
-            // em tela cheia, respeita o modo escolhido no botão Fit/Fill/Zoom.
-            val effectiveResizeMode = if (isFullscreen) {
-                resizeMode
-            } else if (resizeMode == PlayerResizeMode.Fit) {
-                PlayerResizeMode.Stretch
-            } else {
-                resizeMode
-            }
+            // A moldura de preview agora preserva proporção interna 16:9 exata;
+            // respeita sempre o modo escolhido (Fit por padrão, sem distorcer/cortar).
+            val effectiveResizeMode = resizeMode
 
             Column(
                 modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(animatedSpacing),
             ) {
                 // Moldura moderna com encaixe limpo ao redor do player (sem quina invadindo a curva)
@@ -1490,7 +1524,7 @@ private fun BestCineTvSplitPlayerLayout(
                         BorderStroke(1.dp, Color(0xFF22314A).copy(alpha = 0.85f))
                     },
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .width(animatedPlayerWidth)
                         .height(animatedPlayerHeight),
                 ) {
                     Box(
@@ -3252,6 +3286,7 @@ private fun matchMatchesSearchQuery(match: BestCineSportsMatch, query: String): 
     val q = BestCineTvMatchesParser.foldPortugueseAccents(query.trim()).lowercase()
     if (q.isEmpty()) return true
     val fields = listOfNotNull(
+        match.sportCategory.label,
         match.league,
         match.title,
         match.home?.name,
@@ -3269,12 +3304,18 @@ private fun BestCineTvMatchesPanel(
     openingChannelId: String?,
     isCompactMobile: Boolean,
     bottomOverlayPadding: Dp,
+    onSelectSportCategory: (BestCineSportCategory?) -> Unit,
     onRetry: () -> Unit,
     onSelectChannel: (BestCineTvChannel) -> Unit,
     onSearchBroadcast: (String) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
     var openMatchId by remember { mutableStateOf<String?>(null) }
+    val sportCounts = remember(matchesState.matches) {
+        BestCineSportCategory.entries.map { category ->
+            category to matchesState.matches.count { it.sportCategory == category }
+        }
+    }
 
     when {
         matchesState.isLoading && matchesState.matches.isEmpty() -> {
@@ -3319,60 +3360,126 @@ private fun BestCineTvMatchesPanel(
             }
         }
 
-        matches.isEmpty() -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = if (matchesState.matches.isEmpty()) {
-                        "Nenhum jogo encontrado para hoje."
-                    } else {
-                        "Nenhum jogo encontrado para esse filtro."
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = tokens.colors.textMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(24.dp),
-                )
-            }
-        }
-
         else -> {
-            LazyColumn(
+            Column(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(
-                    bottom = if (bottomOverlayPadding > 0.dp) bottomOverlayPadding + 16.dp else 24.dp,
-                ),
             ) {
-                items(matches, key = { it.id }) { match ->
-                    val isOpen = openMatchId == match.id
-                    BestCineTvMatchCard(
-                        match = match,
-                        isExpanded = isOpen,
-                        channels = channels,
-                        openingChannelId = openingChannelId,
-                        isCompact = isCompactMobile,
-                        onToggleExpand = {
-                            openMatchId = if (isOpen) null else match.id
-                        },
-                        onSelectChannel = onSelectChannel,
-                        onSearchBroadcast = onSearchBroadcast,
-                    )
+                if (matchesState.hasLoadedOnce || matchesState.matches.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item(key = "sport_all") {
+                            val selected = matchesState.selectedSportCategory == null
+                            BestCineSportFilterChip(
+                                label = "Todos (${matchesState.matches.size})",
+                                selected = selected,
+                                onClick = { onSelectSportCategory(null) },
+                            )
+                        }
+                        items(sportCounts, key = { it.first.name }) { (sport, count) ->
+                            val selected = matchesState.selectedSportCategory == sport
+                            BestCineSportFilterChip(
+                                label = "${sport.icon} ${sport.label} ($count)",
+                                selected = selected,
+                                onClick = {
+                                    onSelectSportCategory(if (selected) null else sport)
+                                },
+                            )
+                        }
+                    }
                 }
 
-                item(key = "matches_footer") {
-                    Text(
-                        text = if (matchesState.source == BestCineMatchesSource.ESPN) {
-                            "Placares: ESPN."
-                        } else {
-                            "Jogos e canais: FutebolnaTV."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tokens.colors.textMuted,
-                        modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                    )
+                if (matches.isEmpty()) {
+                    val selectedSport = matchesState.selectedSportCategory
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = when {
+                                matchesState.matches.isEmpty() -> "Nenhum jogo encontrado para hoje."
+                                selectedSport != null -> "Nenhum evento de ${selectedSport.label} encontrado para hoje."
+                                else -> "Nenhum evento encontrado para esse filtro."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = tokens.colors.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(
+                            bottom = if (bottomOverlayPadding > 0.dp) bottomOverlayPadding + 16.dp else 24.dp,
+                        ),
+                    ) {
+                        items(matches, key = { it.id }) { match ->
+                            val isOpen = openMatchId == match.id
+                            BestCineTvMatchCard(
+                                match = match,
+                                isExpanded = isOpen,
+                                channels = channels,
+                                openingChannelId = openingChannelId,
+                                isCompact = isCompactMobile,
+                                onToggleExpand = {
+                                    openMatchId = if (isOpen) null else match.id
+                                },
+                                onSelectChannel = onSelectChannel,
+                                onSearchBroadcast = onSearchBroadcast,
+                            )
+                        }
+
+                        item(key = "matches_footer") {
+                            Text(
+                                text = when (matchesState.source) {
+                                    BestCineMatchesSource.ESPN -> "Placares e eventos: ESPN."
+                                    BestCineMatchesSource.FUTEBOL_NA_TV_AND_ESPN -> "Jogos e canais: FutebolnaTV e ESPN."
+                                    BestCineMatchesSource.FUTEBOL_NA_TV -> "Jogos e canais: FutebolnaTV."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.colors.textMuted,
+                                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BestCineSportFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = if (selected) {
+            BestCineBranding.PrimaryBlue.copy(alpha = 0.24f)
+        } else {
+            Color(0xFF101624)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) {
+                BestCineBranding.PrimaryBlueBright.copy(alpha = 0.72f)
+            } else {
+                Color.White.copy(alpha = 0.10f)
+            },
+        ),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) Color.White else tokens.colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+        )
     }
 }
 
@@ -3434,7 +3541,7 @@ private fun BestCineTvMatchCard(
                     )
                 }
                 Text(
-                    text = match.league,
+                    text = "${match.sportCategory.icon} ${match.league}",
                     style = MaterialTheme.typography.labelMedium,
                     color = tokens.colors.textSecondary,
                     maxLines = 1,

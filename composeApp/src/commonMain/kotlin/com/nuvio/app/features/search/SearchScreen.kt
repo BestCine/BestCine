@@ -34,9 +34,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
@@ -104,10 +109,14 @@ fun SearchScreen(
 ) {
     val focusRequester = remember { FocusRequester() }
     var isSearchFocused by remember { mutableStateOf(false) }
+    var isRecentSectionFocused by remember { mutableStateOf(false) }
+    var isPointerInteractingWithRecent by remember { mutableStateOf(false) }
 
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) {
             isSearchFocused = false
+            isRecentSectionFocused = false
+            isPointerInteractingWithRecent = false
             focusRequester.freeFocus()
             listState.stopScroll()
         }
@@ -317,12 +326,26 @@ fun SearchScreen(
         }
 
         if (query.isBlank()) {
-            if (isSearchFocused && recentSearches.isNotEmpty()) {
+            val showRecentSearches = recentSearches.isNotEmpty() && (
+                isSearchFocused ||
+                    isRecentSectionFocused ||
+                    isPointerInteractingWithRecent
+                )
+            if (showRecentSearches) {
                 item(key = "recent_searches") {
                     SearchRecentSection(
                         recentSearches = recentSearches,
-                        onSearchPress = { recentQuery -> query = recentQuery },
-                        onRemoveSearch = SearchHistoryRepository::removeSearch,
+                        onSearchPress = { recentQuery ->
+                            isPointerInteractingWithRecent = false
+                            query = recentQuery
+                        },
+                        onRemoveSearch = { recentQuery ->
+                            isPointerInteractingWithRecent = false
+                            SearchHistoryRepository.removeSearch(recentQuery)
+                            focusRequester.requestFocus()
+                        },
+                        onRecentFocusChanged = { isRecentSectionFocused = it },
+                        onRecentPointerPressChange = { isPointerInteractingWithRecent = it },
                     )
                 }
             }
@@ -483,15 +506,35 @@ private fun SearchEmptyStateCard(
 }
 
 @Composable
-private fun SearchRecentSection(
+internal fun SearchRecentSection(
     recentSearches: List<String>,
     onSearchPress: (String) -> Unit,
     onRemoveSearch: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onRecentFocusChanged: (Boolean) -> Unit = {},
+    onRecentPointerPressChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .onFocusChanged { onRecentFocusChanged(it.hasFocus) }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Press -> onRecentPointerPressChange(true)
+                            PointerEventType.Release,
+                            PointerEventType.Exit,
+                            -> {
+                                if (!event.changes.any { it.pressed }) {
+                                    onRecentPointerPressChange(false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -522,13 +565,14 @@ internal fun SearchRecentRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onSearchPress)
             .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 color = MaterialTheme.colorScheme.background,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
             )
-            .padding(start = 2.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .clickable(onClick = onSearchPress)
+            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -540,7 +584,10 @@ internal fun SearchRecentRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onRemovePress) {
+        IconButton(
+            onClick = onRemovePress,
+            modifier = Modifier.testTag("search_recent_remove"),
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(Res.string.compose_search_remove_recent_search),

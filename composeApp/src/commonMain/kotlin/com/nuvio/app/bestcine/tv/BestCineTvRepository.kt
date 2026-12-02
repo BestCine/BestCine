@@ -322,6 +322,7 @@ object BestCineTvRepository {
                         hasLoadedOnce = true,
                         matches = result.matches,
                         source = result.source,
+                        selectedSportCategory = state.matchesState.selectedSportCategory,
                         error = null,
                         fetchedAtMs = doneAt,
                     )
@@ -333,17 +334,29 @@ object BestCineTvRepository {
             },
             onFailure = { err ->
                 log.w(err) { "Erro ao carregar jogos de hoje" }
+                val detail = formatTechnicalErrorDetail(err)
                 _uiState.update { state ->
                     state.copy(
                         matchesState = state.matchesState.copy(
                             isLoading = false,
                             hasLoadedOnce = true,
-                            error = err.message ?: "Não foi possível carregar os jogos de hoje.",
+                            error = buildString {
+                                append("Não foi possível carregar os jogos de hoje.")
+                                if (detail != null) append("\n(Motivo: $detail)")
+                            },
                         ),
                     )
                 }
             },
         )
+    }
+
+    fun setSelectedSportCategory(sport: BestCineSportCategory?) {
+        _uiState.update { state ->
+            state.copy(
+                matchesState = state.matchesState.copy(selectedSportCategory = sport),
+            )
+        }
     }
 
     fun setCategorySearchQuery(query: String) {
@@ -524,11 +537,15 @@ object BestCineTvRepository {
             },
             onFailure = { error ->
                 log.e(error) { "Erro ao carregar grade de TV BestCine" }
+                val detail = formatTechnicalErrorDetail(error)
                 _uiState.update {
                     it.copy(
                         isLoadingCatalog = false,
                         hasLoadedOnce = true,
-                        catalogError = "Não foi possível carregar os canais ao vivo no momento. Verifique sua conexão e tente novamente.",
+                        catalogError = buildString {
+                            append("Não foi possível carregar os canais ao vivo no momento. Verifique sua conexão e tente novamente.")
+                            if (detail != null) append("\n(Motivo: $detail)")
+                        },
                     )
                 }
             },
@@ -718,6 +735,22 @@ object BestCineTvRepository {
         return installed?.manifestUrl
             ?.removeSuffix("/manifest.json")
             ?.trimEnd('/')
+    }
+
+    private fun formatTechnicalErrorDetail(error: Throwable): String? {
+        val rawMessage = error.message
+            ?.trim()
+            ?.replace(Regex("/bc_[A-Za-z0-9_-]+"), "/bc_***")
+            ?.replace(Regex("token=[^&\\s]+", RegexOption.IGNORE_CASE), "token=***")
+            ?.takeIf { it.isNotEmpty() }
+        val kind = error::class.simpleName?.takeIf { it.isNotBlank() }
+        val combined = when {
+            rawMessage != null && kind != null && !rawMessage.contains(kind, ignoreCase = true) ->
+                "$kind: $rawMessage"
+            rawMessage != null -> rawMessage
+            else -> kind
+        } ?: return null
+        return if (combined.length > 140) combined.take(137) + "..." else combined
     }
 
     private fun isShieldWarningStream(stream: StreamItem): Boolean {

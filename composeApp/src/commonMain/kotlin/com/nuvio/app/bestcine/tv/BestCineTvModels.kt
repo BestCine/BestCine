@@ -98,6 +98,18 @@ enum class BestCineMatchState {
     FINISHED,
 }
 
+enum class BestCineSportCategory(
+    val label: String,
+    val icon: String,
+) {
+    FUTEBOL("Futebol", "⚽"),
+    BASQUETE("Basquete", "🏀"),
+    TENIS("Tênis", "🎾"),
+    FUTEBOL_AMERICANO("Futebol Am.", "🏈"),
+    AUTOMOBILISMO("Fórmula 1", "🏎️"),
+    LUTAS("UFC / MMA", "🥊"),
+}
+
 data class BestCineSportsMatch(
     val id: String,
     val league: String,
@@ -110,11 +122,13 @@ data class BestCineSportsMatch(
     val home: BestCineSportsTeam? = null,
     val away: BestCineSportsTeam? = null,
     val broadcasts: List<String> = emptyList(),
+    val sportCategory: BestCineSportCategory = BestCineSportCategory.FUTEBOL,
 )
 
 enum class BestCineMatchesSource {
     FUTEBOL_NA_TV,
     ESPN,
+    FUTEBOL_NA_TV_AND_ESPN,
 }
 
 data class BestCineMatchesResult(
@@ -127,6 +141,7 @@ data class BestCineMatchesState(
     val hasLoadedOnce: Boolean = false,
     val matches: List<BestCineSportsMatch> = emptyList(),
     val source: BestCineMatchesSource = BestCineMatchesSource.FUTEBOL_NA_TV,
+    val selectedSportCategory: BestCineSportCategory? = null,
     val error: String? = null,
     val fetchedAtMs: Long = 0L,
 )
