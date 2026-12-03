@@ -19,6 +19,9 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
+import com.sun.jna.ptr.IntByReference
+import java.awt.KeyboardFocusManager
+import java.awt.Window
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
@@ -27,6 +30,7 @@ internal object DesktopControllerInput {
     private val log = Logger.withTag("ControllerInput")
 
     private const val POLL_INTERVAL_MS = 8L
+    private const val UNFOCUSED_POLL_INTERVAL_MS = 80L
     private const val RESCAN_INTERVAL_MS = 1_000L
     private const val REPEAT_FIRST_DELAY_MS = 320L
     private const val REPEAT_INTERVAL_MS = 105L
@@ -84,7 +88,9 @@ internal object DesktopControllerInput {
      * detection would let a held input on one pad mask the same input on another, which made a
      * second controller look dead until the first one was touched.
      */
-    private class PadState {
+    internal class PadState(
+        private val onDispatch: (ControllerEvent) -> Unit = { ControllerManager.dispatchEvent(it) },
+    ) {
         private val heldDirections = HashMap<ControllerDirection, Long>()
         private val repeatAt = HashMap<ControllerDirection, Long>()
         private val heldButtons = HashSet<XboxButton>()
@@ -93,7 +99,23 @@ internal object DesktopControllerInput {
             directions: Set<ControllerDirection>,
             buttons: Set<XboxButton>,
             now: Long,
+            emitEvents: Boolean = true,
         ) {
+            if (!emitEvents) {
+                // Ao retomar o foco da janela, absorve botões/direções já pressionados sem disparar cliques fantasmas.
+                heldDirections.keys.retainAll(directions)
+                repeatAt.keys.retainAll(directions)
+                for (direction in directions) {
+                    if (!heldDirections.containsKey(direction)) {
+                        heldDirections[direction] = now
+                        repeatAt[direction] = now + REPEAT_FIRST_DELAY_MS
+                    }
+                }
+                heldButtons.clear()
+                heldButtons.addAll(buttons)
+                return
+            }
+
             for (direction in ControllerDirection.entries) {
                 val pressed = direction in directions
                 val previous = heldDirections[direction]
@@ -101,14 +123,10 @@ internal object DesktopControllerInput {
                     if (previous == null) {
                         heldDirections[direction] = now
                         repeatAt[direction] = now + REPEAT_FIRST_DELAY_MS
-                        ControllerManager.dispatchEvent(
-                            ControllerEvent.Navigate(direction, isRepeat = false),
-                        )
+                        onDispatch(ControllerEvent.Navigate(direction, isRepeat = false))
                     } else if (now >= (repeatAt[direction] ?: Long.MAX_VALUE)) {
                         repeatAt[direction] = now + REPEAT_INTERVAL_MS
-                        ControllerManager.dispatchEvent(
-                            ControllerEvent.Navigate(direction, isRepeat = true),
-                        )
+                        onDispatch(ControllerEvent.Navigate(direction, isRepeat = true))
                     }
                 } else {
                     heldDirections.remove(direction)
@@ -119,9 +137,9 @@ internal object DesktopControllerInput {
             for (button in XboxButton.entries) {
                 val pressed = button in buttons
                 if (pressed && heldButtons.add(button)) {
-                    ControllerManager.dispatchEvent(ControllerEvent.ButtonPressed(button))
+                    onDispatch(ControllerEvent.ButtonPressed(button))
                 } else if (!pressed && heldButtons.remove(button)) {
-                    ControllerManager.dispatchEvent(ControllerEvent.ButtonReleased(button))
+                    onDispatch(ControllerEvent.ButtonReleased(button))
                 }
             }
         }
@@ -137,16 +155,49 @@ internal object DesktopControllerInput {
     }
 
     /** Right-stick scrolling, shared by all pads (the strongest deflection wins). */
-    private class AnalogScrollState {
+    internal class AnalogScrollState(
+        private val onDispatch: (ControllerEvent) -> Unit = { ControllerManager.dispatchEvent(it) },
+    ) {
         private var lastSentAt = 0L
+        private var scrolling = false
 
         fun update(analogDx: Float, analogDy: Float, now: Long) {
             if (abs(analogDx) > 0.01f || abs(analogDy) > 0.01f) {
-                ControllerManager.dispatchEvent(ControllerEvent.AnalogScroll(analogDx, analogDy))
+                scrolling = true
+                onDispatch(ControllerEvent.AnalogScroll(analogDx, analogDy))
                 lastSentAt = now
-            } else if (now - lastSentAt < 120L) {
-                ControllerManager.dispatchEvent(ControllerEvent.AnalogScroll(0f, 0f))
+            } else if (scrolling || now - lastSentAt < 120L) {
+                scrolling = false
+                onDispatch(ControllerEvent.AnalogScroll(0f, 0f))
             }
+        }
+
+        fun reset() {
+            if (scrolling) {
+                scrolling = false
+                lastSentAt = 0L
+                onDispatch(ControllerEvent.AnalogScroll(0f, 0f))
+            }
+        }
+    }
+
+    internal class FocusInputGate(
+        private val isWindowFocused: () -> Boolean,
+    ) {
+        private var wasFocused = false
+
+        fun step(onFocusLost: () -> Unit): Pair<Boolean, Boolean> {
+            val focused = isWindowFocused()
+            if (!focused) {
+                if (wasFocused) {
+                    wasFocused = false
+                    onFocusLost()
+                }
+                return false to false
+            }
+            val syncOnly = !wasFocused
+            wasFocused = true
+            return true to !syncOnly
         }
     }
 
@@ -174,12 +225,52 @@ internal object DesktopControllerInput {
         return result
     }
 
-    private fun sleepQuietly() {
+    private fun sleepQuietly(ms: Long = POLL_INTERVAL_MS) {
         try {
-            Thread.sleep(POLL_INTERVAL_MS)
+            Thread.sleep(ms.coerceAtLeast(1L))
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+    }
+
+    private const val GA_ROOT = 2
+
+    private interface WinUser32FocusLibrary : Library {
+        fun GetForegroundWindow(): Pointer?
+        fun GetAncestor(hwnd: Pointer, gaFlags: Int): Pointer?
+        fun GetWindowThreadProcessId(hwnd: Pointer, lpdwProcessId: IntByReference): Int
+    }
+
+    private val winUser32Focus: WinUser32FocusLibrary? by lazy {
+        if (DesktopHostOs.current != DesktopHostOs.WINDOWS) null
+        else runCatching { Native.load("user32", WinUser32FocusLibrary::class.java) }.getOrNull()
+    }
+
+    private val currentPid: Int by lazy {
+        ProcessHandle.current().pid().toInt()
+    }
+
+    /**
+     * Garante que o controle só navegue no BestCine quando uma janela do aplicativo estiver em foco.
+     * No Windows verifica a janela raiz em primeiro plano via Win32 (inclui controles WebView2 filhos
+     * em msedgewebview2.exe pertencentes à janela do app); em Linux/macOS usa o foco AWT/Swing.
+     */
+    internal fun isAppWindowFocused(): Boolean {
+        val user32 = winUser32Focus
+        if (user32 != null) {
+            val foreground = user32.GetForegroundWindow() ?: return false
+            val root = user32.GetAncestor(foreground, GA_ROOT) ?: foreground
+            val pidRef = IntByReference()
+            user32.GetWindowThreadProcessId(root, pidRef)
+            if (pidRef.value != 0) {
+                return pidRef.value == currentPid
+            }
+        }
+        if (KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null) {
+            return true
+        }
+        return runCatching { Window.getWindows().any { it.isShowing && it.isActive } }
+            .getOrDefault(false)
     }
 
     // ------------------------------------------------------------------ Windows: XInput
@@ -248,11 +339,20 @@ internal object DesktopControllerInput {
         val state = XInputState()
         val input = PadState()
         val analog = AnalogScrollState()
+        val focusGate = FocusInputGate(::isAppWindowFocused)
         var connectedIndex = -1
         var rescanAt = 0L
 
         while (running && !Thread.currentThread().isInterrupted) {
             val now = System.currentTimeMillis()
+            val (focused, emitEvents) = focusGate.step {
+                input.reset()
+                analog.reset()
+            }
+            if (!focused) {
+                sleepQuietly(UNFOCUSED_POLL_INTERVAL_MS)
+                continue
+            }
 
             if (connectedIndex == -1) {
                 if (now < rescanAt) {
@@ -313,9 +413,11 @@ internal object DesktopControllerInput {
             val ax = thumbRx.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f
             val ay = thumbRy.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f
 
-            input.update(directions, buttons, now)
-            analog.update(ax, -ay, now)
-            Thread.sleep(POLL_INTERVAL_MS.coerceAtLeast(1L))
+            input.update(directions, buttons, now, emitEvents = emitEvents)
+            if (emitEvents) {
+                analog.update(ax, -ay, now)
+            }
+            sleepQuietly()
         }
     }
 
@@ -394,11 +496,20 @@ internal object DesktopControllerInput {
         val controllers = LinkedHashMap<Int, Pointer>()
         val padStates = HashMap<Int, PadState>()
         val analog = AnalogScrollState()
+        val focusGate = FocusInputGate(::isAppWindowFocused)
         var lastScan = 0L
 
         try {
             while (running && !Thread.currentThread().isInterrupted) {
                 val now = System.currentTimeMillis()
+                val (focused, emitEvents) = focusGate.step {
+                    padStates.values.forEach { it.reset() }
+                    analog.reset()
+                }
+                if (!focused) {
+                    sleepQuietly(UNFOCUSED_POLL_INTERVAL_MS)
+                    continue
+                }
 
                 // Pump the SDL queue so hotplug (a second pad connecting after launch) is detected
                 // without waiting for input on an already-open controller.
@@ -475,7 +586,7 @@ internal object DesktopControllerInput {
                         if (trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT) >= 0.55f) buttons += XboxButton.LT
                         if (trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >= 0.55f) buttons += XboxButton.RT
 
-                        padState.update(directions, buttons, now)
+                        padState.update(directions, buttons, now, emitEvents = emitEvents)
 
                         val padAx = axis(SDL_CONTROLLER_AXIS_RIGHTX)
                         val padAy = axis(SDL_CONTROLLER_AXIS_RIGHTY)
@@ -483,14 +594,16 @@ internal object DesktopControllerInput {
                         if (abs(padAy) > abs(ay)) ay = padAy
                     }
 
-                    analog.update(
-                        ax.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f,
-                        ay.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f,
-                        now,
-                    )
+                    if (emitEvents) {
+                        analog.update(
+                            ax.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f,
+                            ay.takeIf { abs(it) >= ANALOG_SCROLL_DEADZONE } ?: 0f,
+                            now,
+                        )
+                    }
                 }
 
-                Thread.sleep(POLL_INTERVAL_MS.coerceAtLeast(1L))
+                sleepQuietly()
             }
         } finally {
             controllers.values.forEach { runCatching { sdl.SDL_GameControllerClose(it) } }

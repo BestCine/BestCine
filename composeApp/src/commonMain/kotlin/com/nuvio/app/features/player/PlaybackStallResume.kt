@@ -12,6 +12,7 @@ internal enum class PlaybackSourceFailure {
  */
 internal class PlaybackReopenSession(
     private val initialPositionMs: Long?,
+    private val maxReopenAttempts: Int = 1,
 ) {
     var fallbackStartPositionMs: Long? = null
         private set
@@ -19,11 +20,11 @@ internal class PlaybackReopenSession(
         private set
     var resumeGeneration: Int = 0
         private set
-    private var resumeAlreadyAttempted: Boolean = false
+    private var consecutiveReopenAttempts: Int = 0
 
     fun onReady() {
         fallbackStartPositionMs = null
-        resumeAlreadyAttempted = false
+        consecutiveReopenAttempts = 0
     }
 
     fun prepareStartPositionMs(decoderFallbackMs: Long? = null): Long? =
@@ -37,9 +38,9 @@ internal class PlaybackReopenSession(
             failure = failure,
             positionMs = positionMs,
             durationMs = durationMs,
-            resumeAlreadyAttempted = resumeAlreadyAttempted,
+            resumeAlreadyAttempted = consecutiveReopenAttempts >= maxReopenAttempts.coerceAtLeast(1),
         ) ?: return false
-        resumeAlreadyAttempted = true
+        consecutiveReopenAttempts += 1
         probeAttempted = true
         fallbackStartPositionMs = reopenAtMs
         resumeGeneration += 1

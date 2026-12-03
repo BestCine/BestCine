@@ -92,16 +92,24 @@ fun buildHomeCatalogDefinitions(addons: List<ManagedAddon>): List<HomeCatalogDef
             manifest.catalogs
                 .filter { catalog -> catalog.extra.none { it.isRequired } }
                 .map { catalog ->
+                    val displayCatalogName = if (
+                        manifest.id.equals("com.linvo.cinemeta", ignoreCase = true) &&
+                        catalog.name.equals("Featured", ignoreCase = true)
+                    ) {
+                        "Destaques"
+                    } else {
+                        catalog.name
+                    }
                     HomeCatalogDefinition(
                         key = "${manifest.id}:${catalog.type}:${catalog.id}",
                         defaultTitle = runBlocking {
                             getString(
                                 Res.string.home_catalog_default_title,
-                                catalog.name,
+                                displayCatalogName,
                                 localizedMediaTypeLabel(catalog.type),
                             )
                         },
-                        catalogName = catalog.name,
+                        catalogName = displayCatalogName,
                         addonName = addon.displayTitle,
                         manifestUrl = addon.manifestUrl,
                         type = catalog.type,

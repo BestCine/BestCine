@@ -68,6 +68,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
@@ -296,7 +298,13 @@ private fun ExoPlayerSurface(
     var decoderPriorityOverride by remember(playerSourceKey) { mutableStateOf<Int?>(null) }
     var fallbackStartPositionMs by remember(playerSourceKey) { mutableStateOf<Long?>(null) }
     var playbackResumeGeneration by remember(playerSourceKey) { mutableStateOf(0) }
-    val stallSession = remember(playerSourceKey) { PlaybackReopenSession(initialPositionMs) }
+    val isLoopbackSource = remember(sourceUrl) { isLoopbackPlaybackSource(sourceUrl) }
+    val stallSession = remember(playerSourceKey) {
+        PlaybackReopenSession(
+            initialPositionMs = initialPositionMs,
+            maxReopenAttempts = if (isLoopbackSource) 3 else 1,
+        )
+    }
     val effectiveDecoderPriority = decoderPriorityOverride ?: playerSettings.decoderPriority
 
     var resolvedMediaItem by remember(playerSourceKey, externalSubtitles) {
@@ -559,7 +567,21 @@ private fun ExoPlayerSurface(
             val mediaSourceFactory = DefaultMediaSourceFactory(
                 dataSourceFactory,
                 extractorsFactory,
-            )
+            ).apply {
+                if (isLoopbackSource) {
+                    setLoadErrorHandlingPolicy(
+                        object : DefaultLoadErrorHandlingPolicy(6) {
+                            override fun getRetryDelayMsFor(
+                                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+                            ): Long {
+                                val base = super.getRetryDelayMsFor(loadErrorInfo)
+                                if (base != C.TIME_UNSET) return base
+                                return ((loadErrorInfo.errorCount - 1) * 1000L + 1000L).coerceAtMost(5000L)
+                            }
+                        },
+                    )
+                }
+            }
 
             playerBuilder
                 .setRenderersFactory(renderersFactory)
@@ -1778,6 +1800,12 @@ private class NuvioLibmpvView(
         mpv.setOptionString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
         mpv.setOptionString("demuxer-max-bytes", "${libmpvCacheBytes()}").logIfMpvError("demuxer-max-bytes")
         mpv.setOptionString("demuxer-max-back-bytes", "${libmpvCacheBytes()}").logIfMpvError("demuxer-max-back-bytes")
+        mpv.setOptionString("demuxer-seekable-cache", "yes").logIfMpvError("demuxer-seekable-cache")
+        mpv.setOptionString("network-timeout", "60").logIfMpvError("network-timeout")
+        mpv.setOptionString(
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15",
+        ).logIfMpvError("stream-lavf-o")
         // Room above 100% for the player's amplification (+10 dB is about 316%).
         mpv.setOptionString("volume-max", "$LIBMPV_MAX_VOLUME_PERCENT").logIfMpvError("volume-max")
         mpv.setOptionString("vd-lavc-film-grain", "cpu")

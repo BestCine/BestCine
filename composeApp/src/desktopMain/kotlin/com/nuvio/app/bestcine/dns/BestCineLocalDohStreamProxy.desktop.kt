@@ -68,7 +68,7 @@ internal object BestCineLocalDohStreamProxy {
         OkHttpClient.Builder()
             .dns(BestCineDohDns)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(65, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -235,7 +235,9 @@ internal object BestCineLocalDohStreamProxy {
                     return
                 }
 
-                val contentLength = response.body?.contentLength() ?: -1L
+                val contentLength = response.body?.contentLength()?.takeIf { it > 0 }
+                    ?: response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+                    ?: -1L
                 val responseLenArg = if (contentLength > 0) contentLength else 0L
                 exchange.sendResponseHeaders(statusCode, responseLenArg)
 

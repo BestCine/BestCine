@@ -256,6 +256,7 @@ private suspend fun executeTextRequest(
     }.build()
 
     AddonHttpClientProvider.get().newCall(request).execute().use { response ->
+        com.nuvio.app.bestcine.BestCineHmacSigner.observeServerDateHeader(url, response.header("Date"))
         val payload = readResponseBody(response.body)
         if (!response.isSuccessful) {
             error(runBlocking { getString(Res.string.network_request_failed_http, response.code) })

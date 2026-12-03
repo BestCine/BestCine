@@ -92,6 +92,10 @@ internal fun TabletStreamsLayout(
     onStreamLongPress: (StreamItem) -> Unit,
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     onRefresh: () -> Unit,
+    quickFiltersActive: Boolean = false,
+    hiddenByQuickFiltersCount: Int = 0,
+    onOpenQuickFilters: (() -> Unit)? = null,
+    onClearQuickFilters: () -> Unit = {},
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
@@ -117,6 +121,10 @@ internal fun TabletStreamsLayout(
             onStreamLongPress = onStreamLongPress,
             onStreamSecondaryClick = onStreamSecondaryClick,
             onRefresh = onRefresh,
+            quickFiltersActive = quickFiltersActive,
+            hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+            onOpenQuickFilters = onOpenQuickFilters,
+            onClearQuickFilters = onClearQuickFilters,
             onStreamDownload = onStreamDownload,
             downloadItemForStream = downloadItemForStream,
             resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -284,6 +292,14 @@ internal fun TabletStreamsLayout(
                         selectedFilter = uiState.selectedFilter,
                         onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
                         onRefresh = onRefresh,
+                        quickFiltersActive = quickFiltersActive,
+                        onOpenQuickFilters = onOpenQuickFilters,
+                    )
+
+                    StreamQuickFiltersNoticeBanner(
+                        hiddenCount = hiddenByQuickFiltersCount,
+                        onClear = onClearQuickFilters,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
 
                     ActiveScrapersStatusBlock(
@@ -300,6 +316,8 @@ internal fun TabletStreamsLayout(
                         onStreamSecondaryClick = onStreamSecondaryClick,
                         resumePositionMs = resumePositionMs,
                         resumeProgressFraction = resumeProgressFraction,
+                        hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                        onClearQuickFilters = onClearQuickFilters,
                         onStreamDownload = onStreamDownload,
                         downloadItemForStream = downloadItemForStream,
                         resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -331,6 +349,10 @@ private fun LegacyTabletStreamsLayout(
     onStreamLongPress: (StreamItem) -> Unit,
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     onRefresh: () -> Unit,
+    quickFiltersActive: Boolean = false,
+    hiddenByQuickFiltersCount: Int = 0,
+    onOpenQuickFilters: (() -> Unit)? = null,
+    onClearQuickFilters: () -> Unit = {},
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
@@ -469,6 +491,14 @@ private fun LegacyTabletStreamsLayout(
                                 selectedFilter = uiState.selectedFilter,
                                 onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
                                 onRefresh = onRefresh,
+                                quickFiltersActive = quickFiltersActive,
+                                onOpenQuickFilters = onOpenQuickFilters,
+                            )
+
+                            StreamQuickFiltersNoticeBanner(
+                                hiddenCount = hiddenByQuickFiltersCount,
+                                onClear = onClearQuickFilters,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             )
 
                             ActiveScrapersStatusBlock(
@@ -485,6 +515,8 @@ private fun LegacyTabletStreamsLayout(
                                 onStreamSecondaryClick = onStreamSecondaryClick,
                                 resumePositionMs = resumePositionMs,
                                 resumeProgressFraction = resumeProgressFraction,
+                                hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                                onClearQuickFilters = onClearQuickFilters,
                                 onStreamDownload = onStreamDownload,
                                 downloadItemForStream = downloadItemForStream,
                                 resolvingDownloadStreamKey = resolvingDownloadStreamKey,

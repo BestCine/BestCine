@@ -1762,6 +1762,9 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     setMpvOptionString(_mpv, "hdr-compute-peak", "no");
     setMpvOptionString(_mpv, "dither-depth", "auto");
     setMpvOptionString(_mpv, "demuxer-max-bytes", "150MiB");
+    setMpvOptionString(_mpv, "demuxer-max-back-bytes", "50MiB");
+    setMpvOptionString(_mpv, "demuxer-seekable-cache", "yes");
+    setMpvOptionString(_mpv, "network-timeout", "60");
     setMpvOptionString(
         _mpv,
         "stream-lavf-o",

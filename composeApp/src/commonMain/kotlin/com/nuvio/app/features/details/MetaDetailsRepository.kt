@@ -314,10 +314,28 @@ object MetaDetailsRepository {
         }
     }
 
-    private fun mergeWithCinemetaSupplement(
+    private val placeholderMetaNameRegex = Regex("^(tt\\d+|tmdb:\\d+|kitsu:\\d+|mal:\\d+)$", RegexOption.IGNORE_CASE)
+
+    internal fun isPlaceholderMetaName(name: String, id: String, imdbId: String? = null): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.equals(id.trim(), ignoreCase = true)) return true
+        if (!imdbId.isNullOrBlank() && trimmed.equals(imdbId.trim(), ignoreCase = true)) return true
+        return placeholderMetaNameRegex.matches(trimmed)
+    }
+
+    internal fun mergeWithCinemetaSupplement(
         primary: MetaDetails,
         cinemeta: MetaDetails,
     ): MetaDetails = primary.copy(
+        name = if (
+            isPlaceholderMetaName(primary.name, primary.id, primary.imdbId) &&
+            !isPlaceholderMetaName(cinemeta.name, cinemeta.id, cinemeta.imdbId)
+        ) {
+            cinemeta.name
+        } else {
+            primary.name
+        },
         imdbId = primary.imdbId?.takeIf { it.isNotBlank() } ?: cinemeta.imdbId,
         poster = primary.poster?.takeIf { it.isNotBlank() } ?: cinemeta.poster,
         background = primary.background?.takeIf { it.isNotBlank() } ?: cinemeta.background,
@@ -365,15 +383,28 @@ object MetaDetailsRepository {
             log.d { "Fetching meta from: $url" }
             val payload = fetchAddonResponseText(url)
             log.d { "Raw payload length=${payload.length}, first 500 chars: ${payload.take(500)}" }
-            val parsedResult = MetaDetailsParser.parse(payload)
+            val rawParsed = MetaDetailsParser.parse(payload)
+            val canonicalType = canonicalMetaTypeForRequest(
+                requestedType = type,
+                returnedType = rawParsed.type,
+                itemId = id,
+            )
+            val parsedResult = if (canonicalType == rawParsed.type) {
+                rawParsed
+            } else {
+                rawParsed.copy(type = canonicalType)
+            }
             val isLiveTvChannel = id.startsWith("bestcine_tv_", ignoreCase = true)
             val cinemetaLookupId = parsedResult.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
                 ?: id.takeIf { it.startsWith("tt", ignoreCase = true) }
+            val hasPlaceholderName = isPlaceholderMetaName(parsedResult.name, parsedResult.id, parsedResult.imdbId)
             val needsCinemetaSupplement = !isLiveTvChannel &&
                 cinemetaLookupId != null &&
                 (
-                    (isSeriesLikeType(type) && parsedResult.videos.isEmpty()) ||
-                        (isCinemetaSupportedType(type) && parsedResult.cast.isEmpty() && parsedResult.logo.isNullOrBlank())
+                    hasPlaceholderName ||
+                        (isSeriesLikeType(type) && parsedResult.videos.isEmpty()) ||
+                        (isCinemetaSupportedType(type) && parsedResult.cast.isEmpty() && parsedResult.logo.isNullOrBlank()) ||
+                        (isCinemetaSupportedType(type) && parsedResult.poster.isNullOrBlank() && parsedResult.background.isNullOrBlank())
                     )
             val result = if (needsCinemetaSupplement) {
                 val cinemetaMeta = tryFetchCinemetaMeta(type = type, imdbId = cinemetaLookupId!!)
@@ -738,5 +769,22 @@ object MetaDetailsRepository {
         }
 
         return emptyList()
+    }
+}
+
+/** Ensures addon `/meta/{type}` responses cannot poison `movie`/`series` into `"tv"`. */
+internal fun canonicalMetaTypeForRequest(
+    requestedType: String,
+    returnedType: String,
+    itemId: String,
+): String {
+    if (itemId.startsWith("bestcine_tv_", ignoreCase = true)) {
+        return "tv"
+    }
+    return when (requestedType.trim().lowercase()) {
+        "movie", "film" -> "movie"
+        "series", "show", "tvshow" -> "series"
+        "anime" -> if (returnedType.trim().equals("movie", ignoreCase = true)) "movie" else "series"
+        else -> returnedType
     }
 }

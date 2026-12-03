@@ -21,6 +21,7 @@ actual object StreamBadgeSettingsStorage {
     private const val playerBadgeSourceKey = "player_badge_source"
     private const val streamBackgroundModeKey = "stream_background_mode"
     private const val streamBadgePlacementKey = "stream_badge_placement"
+    private const val streamQuickFiltersKey = "stream_quick_filters"
     private const val legacyDebridStreamBadgeRulesKey = "debrid_stream_badge_rules"
 
     private val syncKeys = listOf(streamBadgeRulesKey, showFileSizeBadgesKey, showInPlayerKey, playerBadgeSourceKey, streamBadgePlacementKey, streamBackgroundModeKey)
@@ -83,6 +84,12 @@ actual object StreamBadgeSettingsStorage {
             ?.edit()
             ?.remove(ProfileScopedKey.of(legacyDebridStreamBadgeRulesKey))
             ?.apply()
+    }
+
+    actual fun loadQuickFilters(): String? = loadString(streamQuickFiltersKey)
+
+    actual fun saveQuickFilters(value: String) {
+        saveString(streamQuickFiltersKey, value)
     }
 
     private fun loadString(key: String): String? =

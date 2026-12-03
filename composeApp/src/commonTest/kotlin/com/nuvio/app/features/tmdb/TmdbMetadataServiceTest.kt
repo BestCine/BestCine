@@ -2,6 +2,7 @@ package com.nuvio.app.features.tmdb
 
 import com.nuvio.app.features.details.MetaCompany
 import com.nuvio.app.features.details.MetaDetails
+import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaPerson
 import com.nuvio.app.features.details.MetaVideo
 import kotlin.test.Test
@@ -433,5 +434,173 @@ class TmdbMetadataServiceTest {
 
         assertEquals("Chibi Maruko-chan", titles[57775])
         assertEquals("One Piece", titles[37854])
+    }
+
+    @Test
+    fun `mergeWithCinemetaSupplement replaces raw IMDb id placeholder name`() {
+        val stubFromAddon = MetaDetails(
+            id = "tt38268282",
+            type = "series",
+            name = "tt38268282",
+        )
+        val cinemeta = MetaDetails(
+            id = "tt38268282",
+            type = "series",
+            imdbId = "tt38268282",
+            name = "Steel Ball Run: JoJo's Bizarre Adventure",
+            description = "A paraplegic ex-jockey...",
+            releaseInfo = "2026",
+            videos = listOf(
+                MetaVideo(id = "tt38268282:1:1", title = "Episode 1", season = 1, episode = 1),
+            ),
+        )
+
+        val merged = MetaDetailsRepository.mergeWithCinemetaSupplement(stubFromAddon, cinemeta)
+
+        assertEquals("Steel Ball Run: JoJo's Bizarre Adventure", merged.name)
+        assertEquals("2026", merged.releaseInfo)
+        assertEquals(1, merged.videos.size)
+
+        val alreadyLocalized = stubFromAddon.copy(name = "Aventura Bizarra de JoJo")
+        val preserved = MetaDetailsRepository.mergeWithCinemetaSupplement(alreadyLocalized, cinemeta)
+        assertEquals("Aventura Bizarra de JoJo", preserved.name)
+    }
+
+    @Test
+    fun `findMatchingSubSeason matches Steel Ball Run and Tokyo Ghoul Re to parent TMDB seasons`() {
+        val jojoSeasons = listOf(
+            TmdbSeasonSummary(seasonNumber = 0, name = "Especiais", airDate = "2017-09-20"),
+            TmdbSeasonSummary(seasonNumber = 1, name = "Phantom Blood & Battle Tendency", airDate = "2012-10-06"),
+            TmdbSeasonSummary(seasonNumber = 5, name = "Stone Ocean", airDate = "2022-01-08"),
+            TmdbSeasonSummary(
+                seasonNumber = 6,
+                name = "STEEL BALL RUN",
+                overview = "América, 1890. Johnny Joestar...",
+                airDate = "2026-03-19",
+                posterPath = "/qP2klJJdlYpFNNS2a277JTkfauR.jpg",
+            ),
+        )
+
+        val sbrMatch = TmdbMetadataService.findMatchingSubSeason(
+            metaTitle = "Steel Ball Run: JoJo's Bizarre Adventure",
+            metaYear = 2026,
+            minMetaSeason = 1,
+            showTitle = "JoJo's Bizarre Adventure",
+            showOriginalTitle = "ジョジョの奇妙な冒険",
+            seasons = jojoSeasons,
+        )
+        assertEquals(6, sbrMatch?.first?.seasonNumber)
+
+        val tokyoGhoulSeasons = listOf(
+            TmdbSeasonSummary(seasonNumber = 1, name = "Temporada 1", airDate = "2014-07-04"),
+            TmdbSeasonSummary(seasonNumber = 2, name = "Tokyo Ghoul √A", airDate = "2015-01-09"),
+            TmdbSeasonSummary(
+                seasonNumber = 3,
+                name = "Tokyo Ghoul:re",
+                overview = "Um novo e emocionante episódio...",
+                airDate = "2018-04-03",
+                posterPath = "/tPKlqfpqsQ5M5XOLZXqgSnCqE5K.jpg",
+            ),
+            TmdbSeasonSummary(
+                seasonNumber = 4,
+                name = "Tokyo Ghoul:re (Parte 2)",
+                airDate = "2018-10-09",
+            ),
+        )
+
+        val tgMatch = TmdbMetadataService.findMatchingSubSeason(
+            metaTitle = "Tokyo Ghoul: Re",
+            metaYear = 2018,
+            minMetaSeason = 1,
+            showTitle = "Tokyo Ghoul",
+            showOriginalTitle = "東京喰種トーキョーグール",
+            seasons = tokyoGhoulSeasons,
+        )
+        assertEquals(3, tgMatch?.first?.seasonNumber)
+
+        val wrongYearMatch = TmdbMetadataService.findMatchingSubSeason(
+            metaTitle = "Steel Ball Run: JoJo's Bizarre Adventure",
+            metaYear = 2012,
+            minMetaSeason = 1,
+            showTitle = "JoJo's Bizarre Adventure",
+            showOriginalTitle = null,
+            seasons = jojoSeasons,
+        )
+        assertNull(wrongYearMatch)
+    }
+
+    @Test
+    fun `applyEnrichment with sub-season match preserves sub-season title and applies season artwork and overview`() {
+        val base = MetaDetails(
+            id = "tt38268282",
+            type = "series",
+            imdbId = "tt38268282",
+            name = "Steel Ball Run: JoJo's Bizarre Adventure",
+            description = "English Cinemeta description",
+            logo = "https://images.metahub.space/logo/medium/tt38268282/img",
+            videos = listOf(
+                MetaVideo(
+                    id = "tt38268282:1:1",
+                    title = "Episode 1",
+                    thumbnail = "https://episodes.metahub.space/tt38268282/1/1/w780.jpg",
+                    season = 1,
+                    episode = 1,
+                ),
+            ),
+        )
+        val parentEnrichment = TmdbEnrichment(
+            localizedTitle = "JoJo's Bizarre Adventure",
+            description = "Parent S1 description",
+            genres = listOf("Animação", "Ação e Aventura"),
+            backdrop = "https://image.tmdb.org/t/p/w1280/jojo_bg.jpg",
+            logo = "https://image.tmdb.org/t/p/w500/jojo_logo.png",
+            poster = "https://image.tmdb.org/t/p/w500/jojo_s1.jpg",
+            people = emptyList(),
+            director = emptyList(),
+            writer = emptyList(),
+            releaseInfo = "2012-10-06",
+            rating = 8.6,
+            runtimeMinutes = 24,
+            ageRating = "16",
+            status = "Returning Series",
+            countries = listOf("JP"),
+            language = "ja",
+            productionCompanies = emptyList(),
+            networks = emptyList(),
+        )
+        val subSeasonTarget = TmdbResolvedTarget(
+            tmdbId = "45790",
+            seasonOffset = 5,
+            matchedSeasonPoster = "https://image.tmdb.org/t/p/w500/sbr_poster.jpg",
+            matchedSeasonOverview = "América, 1890. Johnny Joestar...",
+            isSubSeasonMatch = true,
+        )
+        val episodes = mapOf(
+            (1 to 1) to TmdbEpisodeEnrichment(
+                title = "STEEL BALL RUN",
+                overview = "Após um fatídico encontro...",
+                thumbnail = "https://image.tmdb.org/t/p/w500/sbr_ep1.jpg",
+                seasonPoster = "https://image.tmdb.org/t/p/w500/sbr_poster.jpg",
+                airDate = "2026-03-19",
+                runtimeMinutes = 25,
+            ),
+        )
+
+        val enriched = TmdbMetadataService.applyEnrichment(
+            meta = base,
+            enrichment = parentEnrichment,
+            episodeMap = episodes,
+            settings = TmdbSettings(enabled = true),
+            resolvedTarget = subSeasonTarget,
+        )
+
+        assertEquals("Steel Ball Run: JoJo's Bizarre Adventure", enriched.name)
+        assertEquals("América, 1890. Johnny Joestar...", enriched.description)
+        assertEquals("https://image.tmdb.org/t/p/w1280/jojo_bg.jpg", enriched.background)
+        assertEquals("https://image.tmdb.org/t/p/w500/sbr_poster.jpg", enriched.poster)
+        assertNull(enriched.logo)
+        assertEquals("tt38268282:1:1", enriched.videos.first().id)
+        assertEquals("STEEL BALL RUN", enriched.videos.first().title)
+        assertEquals("https://image.tmdb.org/t/p/w500/sbr_ep1.jpg", enriched.videos.first().thumbnail)
     }
 }

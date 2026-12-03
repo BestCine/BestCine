@@ -19,6 +19,8 @@ internal expect object StreamBadgeSettingsStorage {
     fun saveStreamBadgePlacement(placement: String)
     fun loadLegacyDebridStreamBadgeRules(): String?
     fun clearLegacyDebridStreamBadgeRules()
+    fun loadQuickFilters(): String?
+    fun saveQuickFilters(value: String)
     fun exportToSyncPayload(): JsonObject
     fun replaceFromSyncPayload(payload: JsonObject)
 }

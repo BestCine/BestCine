@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,6 +58,8 @@ internal fun ProviderFilterRow(
     selectedFilter: String?,
     onFilterSelected: (String?) -> Unit,
     onRefresh: (() -> Unit)? = null,
+    quickFiltersActive: Boolean = false,
+    onOpenQuickFilters: (() -> Unit)? = null,
     isRefreshing: Boolean = groups.any { it.isLoading },
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -78,7 +81,7 @@ internal fun ProviderFilterRow(
             onFilterSelected(null)
         }
     }
-    if (addonGroups.isEmpty() && onRefresh == null) return
+    if (addonGroups.isEmpty() && onRefresh == null && onOpenQuickFilters == null) return
 
     val scrollState = rememberScrollState()
     Row(
@@ -89,6 +92,14 @@ internal fun ProviderFilterRow(
             .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
+        if (onOpenQuickFilters != null) {
+            FilterChip(
+                icon = Icons.Rounded.Tune,
+                contentDescription = "Filtros",
+                isSelected = quickFiltersActive,
+                onClick = onOpenQuickFilters,
+            )
+        }
         if (onRefresh != null) {
             refreshChip(isRefreshing, onRefresh)
         }

@@ -158,6 +158,26 @@ fun StreamsScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
+    val quickFilters by StreamQuickFilterStore.filters.collectAsStateWithLifecycle()
+    var showQuickFiltersDialog by remember { mutableStateOf(false) }
+    val isLiveContent = remember(type, videoId) {
+        type.equals("tv", ignoreCase = true) ||
+            type.equals("channel", ignoreCase = true) ||
+            videoId.startsWith("bestcine_tv_") ||
+            com.nuvio.app.features.servers.ServerStreams.isNativeRequest(videoId)
+    }
+    LaunchedEffect(Unit) {
+        StreamQuickFilterStore.refreshFromStorage()
+    }
+    val quickFilterResult = remember(uiState.groups, quickFilters, isLiveContent) {
+        applyQuickFilters(uiState.groups, quickFilters, isLiveStream = isLiveContent)
+    }
+    val effectiveUiState = remember(uiState, quickFilterResult.groups) {
+        if (quickFilterResult.groups === uiState.groups) uiState
+        else uiState.copy(groups = quickFilterResult.groups)
+    }
+    val quickFiltersActive = !isLiveContent && quickFilters.isActive
+    val hiddenByQuickFiltersCount = if (!isLiveContent) quickFilterResult.hiddenCount else 0
     val streamDisplaySettings by remember {
         StreamBadgeSettingsRepository.ensureLoaded()
         StreamBadgeSettingsRepository.uiState
@@ -373,7 +393,7 @@ fun StreamsScreen(
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
                 episodeTitle = episodeTitle,
-                uiState = uiState,
+                uiState = effectiveUiState,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
@@ -389,6 +409,10 @@ fun StreamsScreen(
                     streamActionsTarget = StreamActionsTarget(stream = stream, anchorInRoot = position)
                 },
                 onRefresh = reloadStreams,
+                quickFiltersActive = quickFiltersActive,
+                hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                onOpenQuickFilters = if (!isLiveContent) { { showQuickFiltersDialog = true } } else null,
+                onClearQuickFilters = { StreamQuickFilterStore.clear() },
                 onStreamDownload = if (AppFeaturePolicy.downloadsEnabled) triggerStreamDownload else null,
                 downloadItemForStream = downloadItemForStream,
                 resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -404,7 +428,7 @@ fun StreamsScreen(
                 episodeNumber = episodeNumber,
                 episodeTitle = episodeTitle,
                 blurEpisodeThumbnail = blurEpisodeThumbnail,
-                uiState = uiState,
+                uiState = effectiveUiState,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
@@ -419,6 +443,10 @@ fun StreamsScreen(
                     streamActionsTarget = StreamActionsTarget(stream = stream, anchorInRoot = position)
                 },
                 onRefresh = reloadStreams,
+                quickFiltersActive = quickFiltersActive,
+                hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                onOpenQuickFilters = if (!isLiveContent) { { showQuickFiltersDialog = true } } else null,
+                onClearQuickFilters = { StreamQuickFilterStore.clear() },
                 onStreamDownload = if (AppFeaturePolicy.downloadsEnabled) triggerStreamDownload else null,
                 downloadItemForStream = downloadItemForStream,
                 resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -504,6 +532,18 @@ fun StreamsScreen(
                 )
             },
         )
+
+        if (showQuickFiltersDialog && !isLiveContent) {
+            StreamQuickFiltersDialog(
+                filters = quickFilters,
+                onToggleQuality = StreamQuickFilterStore::toggleQuality,
+                onToggleLanguage = StreamQuickFilterStore::toggleLanguage,
+                onToggleFileType = StreamQuickFilterStore::toggleFileType,
+                onToggleMaxSizeGb = StreamQuickFilterStore::toggleMaxSizeGb,
+                onClear = StreamQuickFilterStore::clear,
+                onDismiss = { showQuickFiltersDialog = false },
+            )
+        }
     }
 }
 
@@ -527,6 +567,10 @@ private fun MobileStreamsLayout(
     onStreamLongPress: (StreamItem) -> Unit,
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     onRefresh: () -> Unit,
+    quickFiltersActive: Boolean = false,
+    hiddenByQuickFiltersCount: Int = 0,
+    onOpenQuickFilters: (() -> Unit)? = null,
+    onClearQuickFilters: () -> Unit = {},
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
@@ -573,6 +617,13 @@ private fun MobileStreamsLayout(
                     selectedFilter = uiState.selectedFilter,
                     onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
                     onRefresh = onRefresh,
+                    quickFiltersActive = quickFiltersActive,
+                    onOpenQuickFilters = onOpenQuickFilters,
+                )
+                StreamQuickFiltersNoticeBanner(
+                    hiddenCount = hiddenByQuickFiltersCount,
+                    onClear = onClearQuickFilters,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
                 StreamList(
                     uiState = uiState,
@@ -583,6 +634,8 @@ private fun MobileStreamsLayout(
                     onStreamSecondaryClick = onStreamSecondaryClick,
                     resumePositionMs = resumePositionMs,
                     resumeProgressFraction = resumeProgressFraction,
+                    hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                    onClearQuickFilters = onClearQuickFilters,
                     onStreamDownload = onStreamDownload,
                     downloadItemForStream = downloadItemForStream,
                     resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -830,6 +883,8 @@ internal fun StreamList(
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     resumePositionMs: Long?,
     resumeProgressFraction: Float?,
+    hiddenByQuickFiltersCount: Int = 0,
+    onClearQuickFilters: () -> Unit = {},
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
@@ -911,7 +966,11 @@ internal fun StreamList(
                         key = "streams_empty",
                         contentType = STREAM_CONTENT_TYPE_EMPTY,
                     ) {
-                        EmptyStateBlock(reason = uiState.emptyStateReason)
+                        EmptyStateBlock(
+                            reason = uiState.emptyStateReason,
+                            hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                            onClearQuickFilters = onClearQuickFilters,
+                        )
                     }
                 }
 
@@ -1017,6 +1076,8 @@ private fun LazyListScope.streamSection(
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     resumePositionMs: Long?,
     resumeProgressFraction: Float?,
+    hiddenByQuickFiltersCount: Int = 0,
+    onClearQuickFilters: () -> Unit = {},
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
@@ -1661,12 +1722,17 @@ private fun LoadingStateBlock(
 @Composable
 private fun EmptyStateBlock(
     reason: StreamsEmptyStateReason?,
+    hiddenByQuickFiltersCount: Int = 0,
+    onClearQuickFilters: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val title: String
     val message: String
 
-    when (reason) {
+    if (hiddenByQuickFiltersCount > 0) {
+        title = "Nenhuma fonte corresponde aos filtros"
+        message = "Os filtros ativos ocultaram $hiddenByQuickFiltersCount fontes disponíveis. Limpe ou ajuste os filtros para vê-las."
+    } else when (reason) {
         StreamsEmptyStateReason.NoAddonsInstalled,
         StreamsEmptyStateReason.NoCompatibleAddons -> {
             title = stringResource(Res.string.playback_unavailable)
@@ -1712,6 +1778,22 @@ private fun EmptyStateBlock(
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             textAlign = TextAlign.Center,
         )
+        if (hiddenByQuickFiltersCount > 0) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable(onClick = onClearQuickFilters)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Limpar filtros",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+        }
     }
 }
 

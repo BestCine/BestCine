@@ -307,8 +307,11 @@ object BestCineSearchEngine {
                         json.decodeFromString<BestCineMetaLookupResponseDto>(payload).meta
                     }.getOrNull() ?: return@withPermit item
 
-                    val ptName = parsed.name.trim().takeIf { it.isNotEmpty() && it != item.id }
-                        ?: item.name
+                    val ptName = parsed.name.trim().takeIf {
+                        it.isNotEmpty() &&
+                            !it.equals(item.id, ignoreCase = true) &&
+                            !rawIdNameRegex.matches(it)
+                    } ?: item.name
                     val localized = item.copy(
                         name = ptName,
                         poster = parsed.poster?.takeIf { it.isNotBlank() } ?: item.poster,
@@ -435,6 +438,7 @@ object BestCineSearchEngine {
     }
 
     private val yearRegex = Regex("\\b(19\\d{2}|20\\d{2})\\b")
+    private val rawIdNameRegex = Regex("^(tt\\d+|tmdb:\\d+)$", RegexOption.IGNORE_CASE)
 
     private fun extractYear(releaseInfo: String?): String? =
         releaseInfo?.let { yearRegex.find(it)?.groupValues?.getOrNull(1) }

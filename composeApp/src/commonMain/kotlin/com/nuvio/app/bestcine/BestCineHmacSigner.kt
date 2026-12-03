@@ -2,9 +2,109 @@ package com.nuvio.app.bestcine
 
 import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.features.watchprogress.WatchProgressClock
+import kotlin.concurrent.Volatile
+import kotlin.math.abs
 
 internal object BestCineHmacSigner {
-    fun buildHeadersForUrl(url: String): Map<String, String> {
+    private const val DRIFT_TOLERANCE_MS = 30_000L
+
+    @Volatile
+    private var serverClockOffsetMs: Long = 0L
+
+    fun shouldSignUrl(url: String): Boolean {
+        val bcIdx = url.indexOf("/bc_")
+        if (bcIdx < 0) return false
+        return url.contains("/bestcine-tv/") || url.contains("/bestcine-vod/")
+    }
+
+    internal fun currentClockOffsetMs(): Long = serverClockOffsetMs
+
+    internal fun resetClockOffsetForTest() {
+        serverClockOffsetMs = 0L
+    }
+
+    /**
+     * Calibra o offset do relógio usando apenas o header `Date:` de respostas HTTPS
+     * do próprio servidor BestCine, evitando 403 quando o relógio do dispositivo está errado.
+     */
+    fun observeServerDateHeader(
+        url: String,
+        dateHeader: String?,
+        nowMs: Long = WatchProgressClock.nowEpochMs(),
+        trustedHostOverride: String? = null,
+    ): Boolean {
+        if (!isTrustedBestCineOrigin(url, trustedHostOverride)) return false
+        val serverMs = parseHttpDateEpochMs(dateHeader) ?: return false
+        val newOffset = serverMs - nowMs
+        val targetOffset = if (abs(newOffset) <= DRIFT_TOLERANCE_MS) 0L else newOffset
+        val prevOffset = serverClockOffsetMs
+        if (targetOffset == prevOffset) return false
+        serverClockOffsetMs = targetOffset
+        return abs(targetOffset - prevOffset) > 15_000L
+    }
+
+    internal fun isTrustedBestCineOrigin(url: String, trustedHostOverride: String? = null): Boolean {
+        if (!url.startsWith("https://", ignoreCase = true)) return false
+        val host = extractHttpsHost(url) ?: return false
+        if (host.equals(trustedHostOverride?.trim(), ignoreCase = true)) return true
+        val prodHost = BestCineBranding.PRODUCTION_HOST
+        if (prodHost.isNotBlank() && host.equals(prodHost, ignoreCase = true)) return true
+        val sessionHost = runCatching {
+            BestCineAccountRepository.state.value.session?.normalizedBaseUrl
+        }.getOrNull()?.let(::extractHttpsHost)
+        return sessionHost != null && host.equals(sessionHost, ignoreCase = true)
+    }
+
+    private fun extractHttpsHost(url: String): String? {
+        if (!url.startsWith("https://", ignoreCase = true)) return null
+        val authority = url.substring(8).substringBefore('/').substringBefore('?').trim()
+        if (authority.isEmpty()) return null
+        val host = if (authority.startsWith("[")) {
+            authority.substringBefore(']') + "]"
+        } else {
+            authority.substringBefore(':')
+        }
+        return host.lowercase().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun parseHttpDateEpochMs(dateHeader: String?): Long? {
+        val raw = dateHeader?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        // IMF-fixdate / RFC 1123: "Thu, 03 Dec 2026 03:27:29 GMT"
+        val afterComma = raw.substringAfter(',', raw).trim()
+        val parts = afterComma.split(' ').filter { it.isNotEmpty() }
+        if (parts.size < 4) return null
+        val day = parts[0].toIntOrNull() ?: return null
+        val month = when (parts[1].lowercase()) {
+            "jan" -> 1; "feb" -> 2; "mar" -> 3; "apr" -> 4; "may" -> 5; "jun" -> 6
+            "jul" -> 7; "aug" -> 8; "sep" -> 9; "oct" -> 10; "nov" -> 11; "dec" -> 12
+            else -> return null
+        }
+        val year = parts[2].toIntOrNull() ?: return null
+        val timeParts = parts[3].split(':')
+        if (timeParts.size != 3) return null
+        val hour = timeParts[0].toIntOrNull() ?: return null
+        val minute = timeParts[1].toIntOrNull() ?: return null
+        val second = timeParts[2].toIntOrNull() ?: return null
+        if (year < 1970 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..60) return null
+        val sec = utcEpochSeconds(year, month, day, hour, minute, second)
+        return sec * 1_000L
+    }
+
+    private fun utcEpochSeconds(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Long {
+        val y = year - if (month <= 2) 1 else 0
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val mAdj = month + if (month > 2) -3 else 9
+        val doy = (153 * mAdj + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        val days = era.toLong() * 146097L + doe - 719468L
+        return days * 86400L + hour * 3600L + minute * 60L + second
+    }
+
+    fun buildHeadersForUrl(
+        url: String,
+        nowMs: Long = WatchProgressClock.nowEpochMs(),
+    ): Map<String, String> {
         val bcIdx = url.indexOf("/bc_")
         if (bcIdx < 0) return emptyMap()
         if (!url.contains("/bestcine-tv/") && !url.contains("/bestcine-vod/")) return emptyMap()
@@ -26,7 +126,7 @@ internal object BestCineHmacSigner {
         )
         val secret = BestCineClientConfig.CLIENT_SECRET
         if (secret.isNotBlank()) {
-            val ts = (WatchProgressClock.nowEpochMs() / 1000L).toString()
+            val ts = ((nowMs + serverClockOffsetMs) / 1000L).toString()
             val message = "$token|$pathOnly|$ts"
             headers["X-BestCine-Ts"] = ts
             headers["X-BestCine-Sig"] = hmacSha256Hex(secret, message)

@@ -7,13 +7,13 @@ internal suspend fun fetchAddonResponseText(
     url: String,
     forceRefresh: Boolean = false,
 ): String {
-    val bestCineHeaders = BestCineHmacSigner.buildHeadersForUrl(url)
-    val headers = buildMap {
-        if (forceRefresh) put("Cache-Control", "no-cache")
-        putAll(bestCineHeaders)
-    }
-    val payload = try {
-        if (headers.isNotEmpty()) {
+    suspend fun executeOnce(): String {
+        val bestCineHeaders = BestCineHmacSigner.buildHeadersForUrl(url)
+        val headers = buildMap {
+            if (forceRefresh) put("Cache-Control", "no-cache")
+            putAll(bestCineHeaders)
+        }
+        return if (headers.isNotEmpty()) {
             httpGetTextWithHeaders(
                 url = url,
                 headers = headers,
@@ -21,9 +21,26 @@ internal suspend fun fetchAddonResponseText(
         } else {
             httpGetText(url)
         }
-    } catch (error: Throwable) {
-        BestCineAccountRepository.inspectAddonExceptionForBan(url, error)
-        throw error
+    }
+
+    val signedRoute = BestCineHmacSigner.shouldSignUrl(url)
+    val offsetBefore = BestCineHmacSigner.currentClockOffsetMs()
+    val payload = try {
+        executeOnce()
+    } catch (firstError: Throwable) {
+        val isHttp403 = firstError.message?.contains("403") == true
+        val offsetAfter = BestCineHmacSigner.currentClockOffsetMs()
+        if (signedRoute && isHttp403 && offsetAfter != offsetBefore) {
+            try {
+                executeOnce()
+            } catch (retryError: Throwable) {
+                BestCineAccountRepository.inspectAddonExceptionForBan(url, retryError)
+                throw retryError
+            }
+        } else {
+            BestCineAccountRepository.inspectAddonExceptionForBan(url, firstError)
+            throw firstError
+        }
     }
     BestCineAccountRepository.inspectAddonResponseForBan(url, payload)
     return payload

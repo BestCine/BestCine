@@ -107,21 +107,24 @@ object BestCineIosNetworkBridge {
     }
 }
 
+private suspend fun readCheckedText(url: String, response: io.ktor.client.statement.HttpResponse): String {
+    com.nuvio.app.bestcine.BestCineHmacSigner.observeServerDateHeader(url, response.headers[HttpHeaders.Date])
+    val payload = response.bodyAsText()
+    if (!response.status.isSuccess()) {
+        error(runBlocking { getString(Res.string.network_request_failed_http, response.status.value) })
+    }
+    if (payload.isBlank()) {
+        throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
+    }
+    return payload
+}
+
 actual suspend fun httpGetText(url: String): String =
     addonHttpClient
         .get(url) {
             accept(ContentType.Application.Json)
         }
-        .let { response ->
-            val payload = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                error(runBlocking { getString(Res.string.network_request_failed_http, response.status.value) })
-            }
-            if (payload.isBlank()) {
-                throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
-            }
-            payload
-        }
+        .let { readCheckedText(url, it) }
 
 actual suspend fun httpPostJson(url: String, body: String): String =
     addonHttpClient
@@ -130,16 +133,7 @@ actual suspend fun httpPostJson(url: String, body: String): String =
             header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
             setBody(body)
         }
-        .let { response ->
-            val payload = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                error(runBlocking { getString(Res.string.network_request_failed_http, response.status.value) })
-            }
-            if (payload.isBlank()) {
-                throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
-            }
-            payload
-        }
+        .let { readCheckedText(url, it) }
 
 actual suspend fun httpGetTextWithHeaders(
     url: String,
@@ -152,16 +146,7 @@ actual suspend fun httpGetTextWithHeaders(
                 header(key, value)
             }
         }
-        .let { response ->
-            val payload = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                error(runBlocking { getString(Res.string.network_request_failed_http, response.status.value) })
-            }
-            if (payload.isBlank()) {
-                throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
-            }
-            payload
-        }
+        .let { readCheckedText(url, it) }
 
 actual suspend fun httpPostJsonWithHeaders(
     url: String,
@@ -177,16 +162,7 @@ actual suspend fun httpPostJsonWithHeaders(
             }
             setBody(body)
         }
-        .let { response ->
-            val payload = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                error(runBlocking { getString(Res.string.network_request_failed_http, response.status.value) })
-            }
-            if (payload.isBlank()) {
-                throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
-            }
-            payload
-        }
+        .let { readCheckedText(url, it) }
 
 actual suspend fun httpRequestRaw(
     method: String,

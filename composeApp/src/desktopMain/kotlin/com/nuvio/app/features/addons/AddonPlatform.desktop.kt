@@ -139,6 +139,7 @@ private suspend fun executeTextRequest(
 ): String = withContext(Dispatchers.IO) {
     val request = buildDesktopRequest(method, url, headers, body)
     desktopHttpClient.newCall(request).execute().use { response ->
+        com.nuvio.app.bestcine.BestCineHmacSigner.observeServerDateHeader(url, response.header("Date"))
         val payload = readResponseBody(response.body)
         if (!response.isSuccessful) {
             error(runBlocking { getString(Res.string.network_request_failed_http, response.code) })

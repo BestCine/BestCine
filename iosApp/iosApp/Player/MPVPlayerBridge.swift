@@ -578,6 +578,15 @@ final class MPVPlayerViewController: UIViewController {
         checkError(mpv_set_option_string(mpv, "target-colorspace-hint", "yes"))
         checkError(mpv_set_option_string(mpv, "tone-mapping", "auto"))
         checkError(mpv_set_option_string(mpv, "hdr-compute-peak", "yes"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-bytes", "150MiB"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-back-bytes", "50MiB"))
+        checkError(mpv_set_option_string(mpv, "demuxer-seekable-cache", "yes"))
+        checkError(mpv_set_option_string(mpv, "network-timeout", "60"))
+        checkError(mpv_set_option_string(
+            mpv,
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
+        ))
 
         checkError(mpv_initialize(mpv))
         applyAudioLanguagePreferences(preferredAudioLanguages)

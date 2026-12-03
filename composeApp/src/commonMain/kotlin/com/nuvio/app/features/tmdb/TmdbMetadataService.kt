@@ -13,6 +13,7 @@ import com.nuvio.app.features.details.MoreLikeThisSource
 import com.nuvio.app.features.details.PersonDetail
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
+import io.ktor.http.encodeURLQueryComponent
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,8 @@ object TmdbMetadataService {
     private val logoCache = linkedMapOf<String, String?>()
     private val logoCacheLock = SynchronizedObject()
     private val logoRequests = Semaphore(4)
+    private val fallbackTargetCache = linkedMapOf<String, TmdbResolvedTarget?>()
+    private val fallbackTargetCacheLock = SynchronizedObject()
 
     fun cachedLocalizedLogo(id: String, type: String, language: String): String? {
         val mediaType = TmdbService.normalizeMediaType(type)
@@ -798,9 +801,18 @@ object TmdbMetadataService {
         if (!settings.enabled) return meta
 
         val tmdbType = normalizeMetaType(meta.type)
-        val tmdbId = TmdbService.ensureTmdbId(meta.id, tmdbType, fallbackImdbId = meta.imdbId)
+        val directTmdbId = TmdbService.ensureTmdbId(meta.id, tmdbType, fallbackImdbId = meta.imdbId)
             ?: TmdbService.ensureTmdbId(fallbackItemId, tmdbType, fallbackImdbId = meta.imdbId)
-            ?: return meta
+        val resolvedTarget = if (directTmdbId != null) {
+            TmdbResolvedTarget(tmdbId = directTmdbId)
+        } else {
+            resolveFallbackTmdbTarget(
+                meta = meta,
+                tmdbType = tmdbType,
+                language = settings.language,
+            ) ?: return meta
+        }
+        val tmdbId = resolvedTarget.tmdbId
 
         val needsEpisodes = (
             settings.useEpisodes || settings.useSeasonPosters
@@ -821,6 +833,7 @@ object TmdbMetadataService {
                         tmdbId = tmdbId,
                         seasonNumbers = seasons,
                         language = settings.language,
+                        seasonOffset = resolvedTarget.seasonOffset,
                     )
                 }
             } else {
@@ -834,6 +847,7 @@ object TmdbMetadataService {
             enrichment = enrichment,
             episodeMap = episodeMap.orEmpty(),
             settings = settings,
+            resolvedTarget = resolvedTarget,
         )
     }
 
@@ -904,23 +918,44 @@ object TmdbMetadataService {
         enrichment: TmdbEnrichment?,
         episodeMap: Map<Pair<Int, Int>, TmdbEpisodeEnrichment>,
         settings: TmdbSettings,
+        resolvedTarget: TmdbResolvedTarget? = null,
     ): MetaDetails {
         if (enrichment == null && episodeMap.isEmpty()) return meta
 
         var updated = meta
+        val isSubSeason = resolvedTarget?.isSubSeasonMatch == true
 
         if (enrichment != null && settings.useArtwork) {
             updated = updated.copy(
                 background = enrichment.backdrop ?: updated.background,
-                poster = enrichment.poster ?: updated.poster,
-                logo = enrichment.logo ?: updated.logo,
+                poster = if (isSubSeason) {
+                    resolvedTarget?.matchedSeasonPoster ?: enrichment.poster ?: updated.poster
+                } else {
+                    enrichment.poster ?: updated.poster
+                },
+                // Sub-season IMDb entries (e.g. Steel Ball Run / Tokyo Ghoul: Re) map to a parent
+                // TMDB show whose generic logo omits the arc/spin-off title; drop broken/parent
+                // logos so the exact sub-season title renders cleanly over the TMDB backdrop.
+                logo = if (isSubSeason) null else (enrichment.logo ?: updated.logo),
             )
         }
 
         if (enrichment != null && settings.useBasicInfo) {
+            val resolvedName = if (isSubSeason && !isRawMetaIdName(updated.name, updated.id, updated.imdbId)) {
+                updated.name
+            } else {
+                enrichment.localizedTitle ?: updated.name
+            }
+            val resolvedDescription = if (isSubSeason) {
+                resolvedTarget?.matchedSeasonOverview?.takeIf { it.isNotBlank() }
+                    ?: updated.description?.takeIf { it.isNotBlank() }
+                    ?: enrichment.description
+            } else {
+                enrichment.description ?: updated.description
+            }
             updated = updated.copy(
-                name = enrichment.localizedTitle ?: updated.name,
-                description = enrichment.description ?: updated.description,
+                name = resolvedName,
+                description = resolvedDescription,
                 imdbRating = updated.imdbRating?.takeIf { it.isNotBlank() }
                     ?: enrichment.rating?.formatRating(),
                 genres = enrichment.genres.ifEmpty { updated.genres },
@@ -1250,20 +1285,22 @@ object TmdbMetadataService {
         tmdbId: String,
         seasonNumbers: List<Int>,
         language: String,
+        seasonOffset: Int = 0,
     ): Map<Pair<Int, Int>, TmdbEpisodeEnrichment> = withContext(Dispatchers.Default) {
         val normalizedLanguage = normalizeTmdbLanguage(language)
         val numericId = tmdbId.toIntOrNull() ?: return@withContext emptyMap()
         val normalizedSeasons = seasonNumbers.distinct().sorted()
         if (normalizedSeasons.isEmpty()) return@withContext emptyMap()
 
-        val cacheKey = "$numericId:${normalizedSeasons.joinToString(",")}:$normalizedLanguage"
+        val cacheKey = "$numericId:${normalizedSeasons.joinToString(",")}:$normalizedLanguage:off=$seasonOffset"
         episodeCache[cacheKey]?.let { return@withContext it }
 
         val pairs = coroutineScope {
             normalizedSeasons.map { season ->
                 async {
+                    val tmdbSeason = if (season > 0) season + seasonOffset else season
                     val details = fetch<TmdbSeasonDetailsResponse>(
-                        endpoint = "tv/$numericId/season/$season",
+                        endpoint = "tv/$numericId/season/$tmdbSeason",
                         query = mapOf("language" to normalizedLanguage),
                     ) ?: return@async emptyMap()
 
@@ -1290,6 +1327,286 @@ object TmdbMetadataService {
         }
         merged
     }
+
+    private suspend fun resolveFallbackTmdbTarget(
+        meta: MetaDetails,
+        tmdbType: String,
+        language: String,
+    ): TmdbResolvedTarget? = withContext(Dispatchers.Default) {
+        if (tmdbType != "tv" && tmdbType != "movie") return@withContext null
+        val title = meta.name.trim()
+        if (isRawMetaIdName(title, meta.id, meta.imdbId)) return@withContext null
+
+        val normalizedLanguage = normalizeTmdbLanguage(language)
+        val cacheKey = "${meta.id}:$tmdbType:$normalizedLanguage"
+        synchronized(fallbackTargetCacheLock) {
+            if (fallbackTargetCache.containsKey(cacheKey)) {
+                return@withContext fallbackTargetCache[cacheKey]
+            }
+        }
+
+        val metaYear = extractYearInt(meta.releaseInfo)
+        val minMetaSeason = meta.videos
+            .mapNotNull { it.season }
+            .filter { it > 0 }
+            .minOrNull()
+            ?: 1
+        val queries = buildTitleSearchQueries(title)
+
+        val candidatesById = linkedMapOf<Int, TmdbDiscoverResult>()
+        for (queryText in queries) {
+            val searchResp = fetch<TmdbDiscoverResponse>(
+                endpoint = "search/$tmdbType",
+                query = mapOf(
+                    "query" to queryText.encodeURLQueryComponent(),
+                    "language" to normalizedLanguage,
+                ),
+            ) ?: continue
+            for (cand in searchResp.results.take(5)) {
+                if (cand.id > 0 && !candidatesById.containsKey(cand.id)) {
+                    candidatesById[cand.id] = cand
+                }
+            }
+            if (candidatesById.size >= 4) break
+        }
+
+        val candidates = candidatesById.values.toList()
+        if (candidates.isEmpty()) {
+            cacheFallbackTarget(cacheKey, null)
+            return@withContext null
+        }
+
+        // 1. Check for a high-confidence direct match (standalone movie/series not yet linked by IMDb ID)
+        var bestDirect: Pair<TmdbDiscoverResult, Int>? = null
+        for (cand in candidates) {
+            val score = scoreDirectSearchCandidate(
+                metaTitle = title,
+                metaYear = metaYear,
+                candidate = cand,
+            )
+            if (score >= 80 && (bestDirect == null || score > bestDirect.second)) {
+                bestDirect = cand to score
+            }
+        }
+        if (bestDirect != null) {
+            val target = TmdbResolvedTarget(tmdbId = bestDirect.first.id.toString())
+            cacheFallbackTarget(cacheKey, target)
+            return@withContext target
+        }
+
+        // 2. For TV/anime spin-offs listed as separate IMDb IDs (e.g. Steel Ball Run -> JoJo S6,
+        //    Tokyo Ghoul: Re -> Tokyo Ghoul S3), inspect candidate seasons on TMDB.
+        if (tmdbType == "tv") {
+            var bestSubSeason: Pair<TmdbResolvedTarget, Int>? = null
+            for (cand in candidates.take(3)) {
+                val details = fetch<TmdbDetailsResponse>(
+                    endpoint = "tv/${cand.id}",
+                    query = mapOf("language" to normalizedLanguage),
+                ) ?: continue
+                val matched = findMatchingSubSeason(
+                    metaTitle = title,
+                    metaYear = metaYear,
+                    minMetaSeason = minMetaSeason,
+                    showTitle = details.name ?: cand.name.orEmpty(),
+                    showOriginalTitle = details.originalName ?: cand.originalName,
+                    seasons = details.seasons,
+                ) ?: continue
+                if (bestSubSeason == null || matched.second > bestSubSeason.second) {
+                    val season = matched.first
+                    val seasonNum = season.seasonNumber ?: continue
+                    val target = TmdbResolvedTarget(
+                        tmdbId = cand.id.toString(),
+                        seasonOffset = (seasonNum - minMetaSeason).coerceAtLeast(0),
+                        matchedSeasonPoster = buildImageUrl(season.posterPath, "w500"),
+                        matchedSeasonOverview = season.overview?.trim()?.takeIf(String::isNotBlank),
+                        isSubSeasonMatch = true,
+                    )
+                    bestSubSeason = target to matched.second
+                }
+            }
+            if (bestSubSeason != null) {
+                log.d { "Resolved sub-season TMDB fallback for ${meta.id} ('$title') -> tmdb:${bestSubSeason.first.tmdbId} seasonOffset=${bestSubSeason.first.seasonOffset}" }
+                cacheFallbackTarget(cacheKey, bestSubSeason.first)
+                return@withContext bestSubSeason.first
+            }
+        }
+
+        cacheFallbackTarget(cacheKey, null)
+        null
+    }
+
+    private fun cacheFallbackTarget(cacheKey: String, target: TmdbResolvedTarget?) {
+        synchronized(fallbackTargetCacheLock) {
+            fallbackTargetCache[cacheKey] = target
+            while (fallbackTargetCache.size > 256) {
+                fallbackTargetCache.remove(fallbackTargetCache.keys.first())
+            }
+        }
+    }
+
+    internal fun buildTitleSearchQueries(rawTitle: String): List<String> {
+        val trimmed = rawTitle.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<String>()
+        fun addQuery(value: String) {
+            val clean = value.trim()
+            if (clean.length < 3) return
+            val key = clean.lowercase()
+            if (seen.add(key)) result.add(clean)
+        }
+        addQuery(trimmed)
+        val splitParts = trimmed.split(Regex("\\s*[:\\-–—]\\s*"))
+        if (splitParts.size >= 2) {
+            val firstPart = splitParts.first().trim()
+            val restPart = splitParts.drop(1).joinToString(" ").trim()
+            if (firstPart.length >= 3) addQuery(firstPart)
+            if (restPart.length >= 4 && !genericSeasonNameRegex.matches(normalizeTitleForMatch(restPart))) {
+                addQuery(restPart)
+            }
+        }
+        return result.take(3)
+    }
+
+    internal fun scoreDirectSearchCandidate(
+        metaTitle: String,
+        metaYear: Int?,
+        candidate: TmdbDiscoverResult,
+    ): Int {
+        val candYear = extractYearInt(candidate.releaseDate ?: candidate.firstAirDate)
+        if (metaYear != null && candYear != null && kotlin.math.abs(metaYear - candYear) > 1) {
+            return 0
+        }
+        val normMeta = normalizeTitleForMatch(metaTitle)
+        if (normMeta.isEmpty()) return 0
+        val candNames = listOfNotNull(
+            candidate.title,
+            candidate.name,
+            candidate.originalTitle,
+            candidate.originalName,
+        ).map(::normalizeTitleForMatch).filter(String::isNotEmpty)
+        if (candNames.isEmpty()) return 0
+
+        var best = 0
+        val metaTokens = tokenizeForMatch(normMeta)
+        for (candName in candNames) {
+            val baseScore = when {
+                candName == normMeta -> 100
+                metaTokens.isNotEmpty() -> {
+                    val candTokens = tokenizeForMatch(candName)
+                    val intersection = metaTokens.intersect(candTokens).size
+                    val union = metaTokens.union(candTokens).size
+                    if (union > 0 && intersection.toDouble() / union.toDouble() >= 0.75) 85 else 0
+                }
+                else -> 0
+            }
+            if (baseScore > best) best = baseScore
+        }
+        if (best > 0 && metaYear != null && candYear != null && metaYear == candYear) {
+            best += 10
+        }
+        return best
+    }
+
+    internal fun findMatchingSubSeason(
+        metaTitle: String,
+        metaYear: Int?,
+        minMetaSeason: Int,
+        showTitle: String,
+        showOriginalTitle: String?,
+        seasons: List<TmdbSeasonSummary>,
+    ): Pair<TmdbSeasonSummary, Int>? {
+        val normMeta = normalizeTitleForMatch(metaTitle)
+        if (normMeta.isEmpty()) return null
+        val metaTokens = tokenizeForMatch(normMeta)
+        if (metaTokens.isEmpty()) return null
+
+        val showTokens = listOfNotNull(showTitle, showOriginalTitle)
+            .flatMap { tokenizeForMatch(normalizeTitleForMatch(it)) }
+            .toSet()
+        val hasShowOverlap = showTokens.any { it.length >= 3 && it in metaTokens }
+
+        var best: Pair<TmdbSeasonSummary, Int>? = null
+        for (season in seasons) {
+            val seasonNum = season.seasonNumber ?: continue
+            if (seasonNum < 2 || seasonNum < minMetaSeason) continue
+            val normSeason = normalizeTitleForMatch(season.name.orEmpty())
+            if (normSeason.isEmpty() || genericSeasonNameRegex.matches(normSeason)) continue
+
+            val seasonYear = extractYearInt(season.airDate)
+            if (metaYear != null && seasonYear != null && kotlin.math.abs(metaYear - seasonYear) > 1) {
+                continue
+            }
+
+            val seasonTokens = tokenizeForMatch(normSeason)
+            var score = when {
+                normSeason == normMeta -> 100
+                normSeason.length >= 6 && normMeta.contains(normSeason) -> 85
+                seasonTokens.size >= 2 && seasonTokens.all { it in metaTokens } -> 75
+                else -> 0
+            }
+            if (score == 0) continue
+
+            if (metaYear != null && seasonYear != null && metaYear == seasonYear) {
+                score += 15
+            }
+            if (hasShowOverlap) {
+                score += 10
+            }
+
+            val minRequired = if (metaYear != null && seasonYear != null && metaYear == seasonYear) 80 else 95
+            if (score >= minRequired) {
+                val currentBest = best
+                if (
+                    currentBest == null ||
+                    score > currentBest.second ||
+                    (score == currentBest.second && seasonNum < (currentBest.first.seasonNumber ?: Int.MAX_VALUE))
+                ) {
+                    best = season to score
+                }
+            }
+        }
+        return best
+    }
+
+    private fun isRawMetaIdName(name: String, id: String, imdbId: String?): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.equals(id.trim(), ignoreCase = true)) return true
+        if (!imdbId.isNullOrBlank() && trimmed.equals(imdbId.trim(), ignoreCase = true)) return true
+        return rawMetaIdRegex.matches(trimmed)
+    }
+
+    private fun extractYearInt(raw: String?): Int? =
+        raw?.let { yearExtractRegex.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+
+    private fun normalizeTitleForMatch(input: String): String {
+        val lower = input.lowercase()
+        val sb = StringBuilder(lower.length)
+        for (ch in lower) {
+            val mapped = when (ch) {
+                'á', 'à', 'ã', 'â', 'ä' -> 'a'
+                'é', 'è', 'ê', 'ë' -> 'e'
+                'í', 'ì', 'î', 'ï' -> 'i'
+                'ó', 'ò', 'õ', 'ô', 'ö' -> 'o'
+                'ú', 'ù', 'û', 'ü' -> 'u'
+                'ç' -> 'c'
+                'ñ' -> 'n'
+                in 'a'..'z', in '0'..'9' -> ch
+                else -> ' '
+            }
+            sb.append(mapped)
+        }
+        return sb.toString().replace(whitespaceRegex, " ").trim()
+    }
+
+    private fun tokenizeForMatch(normalized: String): Set<String> =
+        normalized.split(' ').filter { it.length >= 2 }.toSet()
+
+    private val rawMetaIdRegex = Regex("^(tt\\d+|tmdb:\\d+|kitsu:\\d+|mal:\\d+)$", RegexOption.IGNORE_CASE)
+    private val yearExtractRegex = Regex("\\b(19\\d{2}|20\\d{2})\\b")
+    private val whitespaceRegex = Regex("\\s+")
+    private val genericSeasonNameRegex = Regex("^(season|temporada|part|parte|series|vol|volume|specials|especiais)(\\s+\\d+)?$")
 
     private suspend inline fun <reified T> fetch(
         endpoint: String,
@@ -1966,6 +2283,25 @@ private data class TmdbDetailsResponse(
     val networks: List<TmdbCompany> = emptyList(),
     @SerialName("belongs_to_collection") val belongsToCollection: TmdbCollectionRef? = null,
     @SerialName("number_of_seasons") val numberOfSeasons: Int? = null,
+    val seasons: List<TmdbSeasonSummary> = emptyList(),
+)
+
+internal data class TmdbResolvedTarget(
+    val tmdbId: String,
+    val seasonOffset: Int = 0,
+    val matchedSeasonPoster: String? = null,
+    val matchedSeasonOverview: String? = null,
+    val isSubSeasonMatch: Boolean = false,
+)
+
+@Serializable
+internal data class TmdbSeasonSummary(
+    @SerialName("season_number") val seasonNumber: Int? = null,
+    val name: String? = null,
+    val overview: String? = null,
+    @SerialName("air_date") val airDate: String? = null,
+    @SerialName("episode_count") val episodeCount: Int? = null,
+    @SerialName("poster_path") val posterPath: String? = null,
 )
 
 @Serializable

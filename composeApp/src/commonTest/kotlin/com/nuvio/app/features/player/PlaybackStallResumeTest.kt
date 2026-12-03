@@ -58,4 +58,20 @@ class PlaybackStallResumeTest {
         assertEquals(1_193_023L, session.prepareStartPositionMs())
         assertFalse(session.probeAttempted)
     }
+
+    @Test
+    fun loopbackSessionAllowsUpToThreeReopenAttemptsOnSeekStalls() {
+        val session = PlaybackReopenSession(initialPositionMs = 60_000L, maxReopenAttempts = 3)
+        session.onReady()
+
+        assertTrue(session.onFailure(PlaybackSourceFailure.ClosedStream, 240_000L, 1_800_000L))
+        assertTrue(session.onFailure(PlaybackSourceFailure.ReadPositionOutOfRange, 90_000L, 1_800_000L))
+        assertTrue(session.onFailure(PlaybackSourceFailure.ClosedStream, 90_000L, 1_800_000L))
+        assertFalse(session.onFailure(PlaybackSourceFailure.ClosedStream, 90_000L, 1_800_000L))
+        assertEquals(90_000L, session.prepareStartPositionMs())
+
+        session.onReady()
+        assertTrue(session.onFailure(PlaybackSourceFailure.ClosedStream, 310_000L, 1_800_000L))
+        assertEquals(310_000L, session.prepareStartPositionMs())
+    }
 }
