@@ -526,9 +526,9 @@ private fun BestCineChangelogModal(
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.colors.textMuted.copy(alpha = 0.85f),
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
                     )
                 }
 

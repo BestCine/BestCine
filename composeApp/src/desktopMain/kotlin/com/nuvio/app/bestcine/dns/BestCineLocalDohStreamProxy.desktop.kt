@@ -6,7 +6,10 @@ import com.sun.net.httpserver.HttpServer
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
@@ -31,6 +34,8 @@ internal object BestCineLocalDohStreamProxy {
     private val tokenLock = Any()
 
     private const val MAX_URL_TOKENS = 4096
+    private const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+    private const val PLAYLIST_PROBE_BYTES = 256
 
     private val ALLOWED_PROXY_EXTENSIONS = setOf(
         "m3u8", "m3u", "ts", "m4s", "mp4", "m4v", "m4a", "aac", "mp3",
@@ -40,8 +45,10 @@ internal object BestCineLocalDohStreamProxy {
 
     private val NON_PLAYLIST_EXTENSIONS = setOf(
         "key", "ts", "m4s", "mp4", "m4v", "m4a", "aac", "mp3",
-        "vtt", "webvtt", "mkv", "webm", "ogg", "oga", "ogv",
+        "vtt", "webvtt", "srt", "ass", "ssa", "sub", "idx",
+        "mkv", "webm", "ogg", "oga", "ogv",
         "mpeg", "mpg", "mov", "flac", "wav", "3gp",
+        "jpg", "jpeg", "png", "webp", "gif",
     )
 
     private data class ProxyTarget(
@@ -180,55 +187,13 @@ internal object BestCineLocalDohStreamProxy {
             proxyClient.newCall(reqBuilder.build()).execute().use { response ->
                 val statusCode = response.code
                 val contentType = response.header("Content-Type").orEmpty()
+                val contentRange = response.header("Content-Range").orEmpty()
                 val finalUrl = response.request.url.toString()
 
-                // CDNs como Pluto TV servem chaves binárias AES-128 (.key de 16 bytes) com
-                // Content-Type: application/vnd.apple.mpegurl. Só reescrevemos como playlist HLS
-                // quando a extensão NÃO é binária E o corpo realmente começa com #EXTM3U!
-                val candidatePlaylist = method == "GET" &&
-                    response.isSuccessful &&
-                    isCandidateHlsPlaylist(targetUrl, finalUrl, contentType)
-                if (candidatePlaylist) {
-                    val rawBytes = response.body?.bytes() ?: ByteArray(0)
-                    if (startsWithExtM3u(rawBytes)) {
-                        val playlistText = String(rawBytes, StandardCharsets.UTF_8)
-                        val rewritten = rewriteM3u8Playlist(
-                            playlist = playlistText,
-                            baseUrl = finalUrl,
-                            boundPort = port,
-                            sessionId = sessionId,
-                        )
-                        val bytes = rewritten.toByteArray(StandardCharsets.UTF_8)
-                        exchange.responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl")
-                        exchange.responseHeaders.set("Cache-Control", "no-store")
-                        exchange.sendResponseHeaders(statusCode, bytes.size.toLong())
-                        exchange.responseBody.use { out ->
-                            out.write(bytes)
-                            out.flush()
-                        }
-                        return
-                    }
-                    // Não era playlist HLS (ex.: chave AES-128 .key servida com mime mpegurl): devolve os bytes intactos!
-                    val safeCt = if (contentType.isNotBlank() && !contentType.contains("mpegurl", ignoreCase = true)) {
-                        contentType
-                    } else {
-                        "application/octet-stream"
-                    }
-                    exchange.responseHeaders.set("Content-Type", safeCt)
-                    exchange.sendResponseHeaders(statusCode, rawBytes.size.toLong())
-                    exchange.responseBody.use { out ->
-                        out.write(rawBytes)
-                        out.flush()
-                    }
-                    return
-                }
-
-                // Copia headers essenciais para streaming direto
-                listOf("Content-Type", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified").forEach { h ->
-                    response.header(h)?.let { v -> exchange.responseHeaders.set(h, v) }
-                }
-
                 if (method == "HEAD") {
+                    listOf("Content-Type", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified").forEach { h ->
+                        response.header(h)?.let { v -> exchange.responseHeaders.set(h, v) }
+                    }
                     val cl = response.header("Content-Length")?.toLongOrNull() ?: -1L
                     if (cl >= 0) exchange.responseHeaders.set("Content-Length", cl.toString())
                     exchange.sendResponseHeaders(statusCode, -1)
@@ -238,14 +203,76 @@ internal object BestCineLocalDohStreamProxy {
                 val contentLength = response.body?.contentLength()?.takeIf { it > 0 }
                     ?: response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
                     ?: -1L
+                val bodyStream = response.body?.byteStream() ?: run {
+                    exchange.sendResponseHeaders(statusCode, -1)
+                    return
+                }
+
+                // Algumas fontes servem playlists #EXTM3U como .txt ou caminho sem extensão com
+                // Content-Type: text/plain (e segmentos/chaves como binário). Sondamos os primeiros bytes
+                // via mark/reset antes de decidir entre reescrever playlist e fazer streaming direto.
+                val shouldProbe = response.isSuccessful && shouldProbeAsPlaylist(
+                    targetUrl = targetUrl,
+                    finalUrl = finalUrl,
+                    contentType = contentType,
+                    contentLength = contentLength,
+                    statusCode = statusCode,
+                    contentRange = contentRange,
+                    requestRange = exchange.requestHeaders.getFirst("Range").orEmpty(),
+                )
+                val bufferedInput = BufferedInputStream(bodyStream, 64 * 1024)
+                var isActualPlaylist = false
+                if (shouldProbe) {
+                    bufferedInput.mark(PLAYLIST_PROBE_BYTES * 2)
+                    val probeBuf = ByteArray(PLAYLIST_PROBE_BYTES)
+                    var probeRead = 0
+                    while (probeRead < probeBuf.size) {
+                        val r = bufferedInput.read(probeBuf, probeRead, probeBuf.size - probeRead)
+                        if (r <= 0) break
+                        probeRead += r
+                        if (startsWithExtM3u(probeBuf, probeRead) || hasNonExtM3uPrefix(probeBuf, probeRead)) break
+                    }
+                    bufferedInput.reset()
+                    isActualPlaylist = startsWithExtM3u(probeBuf, probeRead)
+                }
+
+                if (isActualPlaylist) {
+                    val rawBytes = readBoundedBytes(bufferedInput, MAX_PLAYLIST_BYTES)
+                    val playlistText = String(rawBytes, StandardCharsets.UTF_8)
+                    val rewritten = rewriteM3u8Playlist(
+                        playlist = playlistText,
+                        baseUrl = finalUrl,
+                        boundPort = port,
+                        sessionId = sessionId,
+                    )
+                    val bytes = rewritten.toByteArray(StandardCharsets.UTF_8)
+                    exchange.responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl")
+                    exchange.responseHeaders.set("Cache-Control", "no-store")
+                    exchange.sendResponseHeaders(200, bytes.size.toLong())
+                    exchange.responseBody.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    return
+                }
+
+                // Copia headers essenciais para streaming direto (higieniza falso Content-Type mpegurl em arquivos binários)
+                listOf("Content-Type", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified").forEach { h ->
+                    val v = response.header(h) ?: return@forEach
+                    if (h.equals("Content-Type", ignoreCase = true) && v.contains("mpegurl", ignoreCase = true)) {
+                        exchange.responseHeaders.set(h, "application/octet-stream")
+                    } else {
+                        exchange.responseHeaders.set(h, v)
+                    }
+                }
+
                 val responseLenArg = if (contentLength > 0) contentLength else 0L
                 exchange.sendResponseHeaders(statusCode, responseLenArg)
 
-                val input = response.body?.byteStream() ?: return
                 exchange.responseBody.use { out ->
                     val buffer = ByteArray(32 * 1024)
                     while (true) {
-                        val read = input.read(buffer)
+                        val read = bufferedInput.read(buffer)
                         if (read <= 0) break
                         out.write(buffer, 0, read)
                     }
@@ -285,36 +312,86 @@ internal object BestCineLocalDohStreamProxy {
         return ProxyTarget(targetUrl = decoded, sessionId = sessionId)
     }
 
-    private fun isCandidateHlsPlaylist(targetUrl: String, finalUrl: String, contentType: String): Boolean {
+    private fun shouldProbeAsPlaylist(
+        targetUrl: String,
+        finalUrl: String,
+        contentType: String,
+        contentLength: Long,
+        statusCode: Int,
+        contentRange: String,
+        requestRange: String,
+    ): Boolean {
         val extTarget = extractUrlExtension(targetUrl)
         val extFinal = extractUrlExtension(finalUrl)
         if (extTarget in NON_PLAYLIST_EXTENSIONS || extFinal in NON_PLAYLIST_EXTENSIONS) {
             return false
         }
-        if (extTarget == "m3u8" || extTarget == "m3u" || extFinal == "m3u8" || extFinal == "m3u") {
-            return true
+        if (contentLength > MAX_PLAYLIST_BYTES) {
+            return false
+        }
+        if (statusCode == 206) {
+            val cr = contentRange.trim().lowercase()
+            if (cr.startsWith("bytes ") && !cr.startsWith("bytes 0-")) {
+                return false
+            }
+        }
+        val reqRangeLow = requestRange.trim().lowercase()
+        if (reqRangeLow.startsWith("bytes=") && !reqRangeLow.startsWith("bytes=0-")) {
+            return false
         }
         val ct = contentType.lowercase()
-        return ct.contains("mpegurl") || ct.contains("x-mpegurl")
+        if (!ct.contains("mpegurl") && (ct.startsWith("video/") || ct.startsWith("audio/") || ct.startsWith("image/"))) {
+            return false
+        }
+        return true
     }
 
-    private fun startsWithExtM3u(bytes: ByteArray): Boolean {
-        if (bytes.size < 7) return false
-        var i = 0
-        if (bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-            i = 3
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (total < maxBytes) {
+            val toRead = minOf(buf.size, maxBytes - total)
+            val r = input.read(buf, 0, toRead)
+            if (r <= 0) break
+            out.write(buf, 0, r)
+            total += r
         }
-        while (i < bytes.size && (bytes[i] == 0x20.toByte() || bytes[i] == 0x09.toByte() || bytes[i] == 0x0D.toByte() || bytes[i] == 0x0A.toByte())) {
+        return out.toByteArray()
+    }
+
+    private fun hasNonExtM3uPrefix(bytes: ByteArray, length: Int): Boolean {
+        val limit = minOf(length, bytes.size)
+        var i = 0
+        if (limit >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            i = 3
+        } else if (limit < 3 && limit > 0 && bytes[0] == 0xEF.toByte()) {
+            return false
+        }
+        while (i < limit && (bytes[i] == 0x20.toByte() || bytes[i] == 0x09.toByte() || bytes[i] == 0x0D.toByte() || bytes[i] == 0x0A.toByte())) {
             i += 1
         }
-        if (i + 7 > bytes.size) return false
+        return i < limit && bytes[i] != '#'.code.toByte()
+    }
+
+    private fun startsWithExtM3u(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val limit = minOf(length, bytes.size)
+        if (limit < 7) return false
+        var i = 0
+        if (limit >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            i = 3
+        }
+        while (i < limit && (bytes[i] == 0x20.toByte() || bytes[i] == 0x09.toByte() || bytes[i] == 0x0D.toByte() || bytes[i] == 0x0A.toByte())) {
+            i += 1
+        }
+        if (i + 7 > limit) return false
         return bytes[i] == '#'.code.toByte() &&
-            bytes[i + 1] == 'E'.code.toByte() &&
-            bytes[i + 2] == 'X'.code.toByte() &&
-            bytes[i + 3] == 'T'.code.toByte() &&
-            bytes[i + 4] == 'M'.code.toByte() &&
+            (bytes[i + 1] == 'E'.code.toByte() || bytes[i + 1] == 'e'.code.toByte()) &&
+            (bytes[i + 2] == 'X'.code.toByte() || bytes[i + 2] == 'x'.code.toByte()) &&
+            (bytes[i + 3] == 'T'.code.toByte() || bytes[i + 3] == 't'.code.toByte()) &&
+            (bytes[i + 4] == 'M'.code.toByte() || bytes[i + 4] == 'm'.code.toByte()) &&
             bytes[i + 5] == '3'.code.toByte() &&
-            bytes[i + 6] == 'U'.code.toByte()
+            (bytes[i + 6] == 'U'.code.toByte() || bytes[i + 6] == 'u'.code.toByte())
     }
 
     private fun rewriteM3u8Playlist(
@@ -323,7 +400,7 @@ internal object BestCineLocalDohStreamProxy {
         boundPort: Int,
         sessionId: String,
     ): String {
-        val uriAttrRegex = Regex("""URI="([^"]+)"""")
+        val uriAttrRegex = Regex("""URI=(?:"([^"]+)"|'([^']+)')""")
         var previousLineWasStreamInf = false
 
         return playlist.lineSequence().joinToString("\n") { line ->
@@ -331,14 +408,20 @@ internal object BestCineLocalDohStreamProxy {
             when {
                 trimmed.isEmpty() -> line
                 trimmed.startsWith("#") -> {
-                    previousLineWasStreamInf = trimmed.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)
+                    if (trimmed.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                        previousLineWasStreamInf = true
+                    } else if (trimmed.startsWith("#EXTINF", ignoreCase = true) ||
+                        trimmed.startsWith("#EXT-X-TARGETDURATION", ignoreCase = true)
+                    ) {
+                        previousLineWasStreamInf = false
+                    }
                     val defaultExt = when {
                         trimmed.startsWith("#EXT-X-KEY", ignoreCase = true) -> "key"
                         trimmed.startsWith("#EXT-X-MAP", ignoreCase = true) -> "mp4"
                         else -> "m3u8"
                     }
                     uriAttrRegex.replace(line) { match ->
-                        val rawUri = match.groupValues[1]
+                        val rawUri = match.groupValues[1].ifEmpty { match.groupValues[2] }
                         val resolved = resolveAgainstBase(baseUrl, rawUri)
                         if (resolved != null) {
                             """URI="${buildProxyUrl(boundPort, resolved, sessionId, defaultExt)}""""
