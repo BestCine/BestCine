@@ -42,9 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.bestcine.cast.BestCineCastController
 import com.nuvio.app.bestcine.cast.BestCineCastDialog
+import com.nuvio.app.bestcine.cast.BestCineCastEpisodeRef
 import com.nuvio.app.bestcine.cast.BestCineCastMedia
 import com.nuvio.app.bestcine.cast.BestCineCastPlayerLockOverlay
+import com.nuvio.app.bestcine.cast.BestCineCastSeriesContext
 import com.nuvio.app.core.ui.NuvioStatusModal
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.LocalFold
 import com.nuvio.app.features.p2p.P2pStreamingState
 import com.nuvio.app.features.party.PartyRepository
@@ -86,11 +89,76 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val isInPip = rememberIsInPictureInPicture()
     val castState by BestCineCastController.state.collectAsStateWithLifecycle()
     val castUrl = if (activeTorrentInfoHash != null) p2pResolvedSourceUrl else activeSourceUrl
-    val isCastBlockingLocalPlayback = castState.isCasting || castState.isConnecting
+    val isCastBlockingLocalPlayback = castState.isCasting || castState.isConnecting || castState.isLoadingNextEpisode
     LaunchedEffect(isCastBlockingLocalPlayback, playerController) {
         if (isCastBlockingLocalPlayback) {
             shouldPlay = false
             playerController?.pause()
+        }
+    }
+    LaunchedEffect(parentMetaId) {
+        BestCineCastController.episodeSwitchedEvents.collect { event ->
+            if (event.parentMetaId != parentMetaId) return@collect
+            shouldPlay = false
+            playerController?.pause()
+            resetEpisodePanelAndNextEpisodeState()
+            activeSeasonNumber = event.episode.season
+            activeEpisodeNumber = event.episode.episode
+            activeEpisodeTitle = event.episode.title
+            activeEpisodeThumbnail = event.episode.thumbnail
+            activePauseDescription = event.episode.overview
+            activeVideoId = event.episode.videoId
+            activeStream = event.stream
+            activeStreamTitle = event.stream.streamLabel
+            activeStreamSubtitle = event.stream.streamSubtitle
+            activeProviderName = event.stream.addonName
+            activeProviderAddonId = event.stream.addonId
+            currentStreamBingeGroup = event.stream.behaviorHints.bingeGroup
+            currentStreamFilename = event.stream.behaviorHints.filename
+            activeSourceFilename = event.stream.behaviorHints.filename
+            activeInitialPositionMs = 0L
+            activeInitialProgressFraction = null
+            if (event.isP2pSource) {
+                activeTorrentInfoHash = event.stream.p2pInfoHash
+                activeTorrentFileIdx = event.stream.p2pFileIdx
+                activeTorrentFilename = event.stream.behaviorHints.filename
+                activeTorrentTrackers = event.stream.p2pTrackers
+                p2pResolvedSourceUrl = event.resolvedUrl
+                activeSourceHeaders = emptyMap()
+            } else {
+                activeTorrentInfoHash = null
+                activeTorrentFileIdx = null
+                activeTorrentFilename = null
+                activeTorrentTrackers = emptyList()
+                p2pResolvedSourceUrl = null
+                activeSourceUrl = event.resolvedUrl
+                activeSourceHeaders = sanitizePlaybackHeaders(event.stream.behaviorHints.proxyHeaders?.request)
+                activeStreamType = event.stream.streamType
+            }
+        }
+    }
+    LaunchedEffect(parentMetaId) {
+        BestCineCastController.nextEpisodeFallbackEvents.collect { event ->
+            if (event.parentMetaId != parentMetaId) return@collect
+            showCastDialog = false
+            NuvioToastController.show(event.reason)
+            val targetVideo = playerMetaVideos.firstOrNull { video ->
+                video.id == event.episode.videoId ||
+                    (video.season == event.episode.season && video.episode == event.episode.episode)
+            }
+            if (targetVideo != null) {
+                PlayerStreamsRepository.loadEpisodeStreams(
+                    type = contentType ?: parentMetaType,
+                    videoId = targetVideo.id,
+                    season = targetVideo.season,
+                    episode = targetVideo.episode,
+                )
+                episodeStreamsPanelState = EpisodeStreamsPanelState(
+                    showStreams = true,
+                    selectedEpisode = targetVideo,
+                )
+                showEpisodesPanel = true
+            }
         }
     }
     val displayedPositionMs = scrubbingPositionMs ?: playbackSnapshot.positionMs
@@ -2064,6 +2132,76 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMsProvider: 
             }
         }
     }
+    val castSeriesContext = remember(
+        isSeries,
+        parentMetaId,
+        parentMetaType,
+        contentType,
+        title,
+        playerMetaVideos,
+        activeSeasonNumber,
+        activeEpisodeNumber,
+        activeEpisodeTitle,
+        activeEpisodeThumbnail,
+        activePauseDescription,
+        activeVideoId,
+        currentStreamBingeGroup,
+        activeProviderAddonId,
+        activeProviderName,
+        activeStreamTitle,
+        activeStreamSubtitle,
+        activeStreamFilename,
+        activeTorrentFilename,
+        activeTorrentInfoHash,
+        playbackSession,
+    ) {
+        val curSeason = activeSeasonNumber
+        val curEpisode = activeEpisodeNumber
+        if (!isSeries || curSeason == null || curEpisode == null || playerMetaVideos.isEmpty()) {
+            null
+        } else {
+            val episodeRefs = playerMetaVideos.mapNotNull { video ->
+                val s = video.season ?: return@mapNotNull null
+                val e = video.episode ?: return@mapNotNull null
+                BestCineCastEpisodeRef(
+                    videoId = video.id,
+                    season = s,
+                    episode = e,
+                    title = video.title,
+                    thumbnail = video.thumbnail,
+                    overview = video.overview,
+                    released = video.released,
+                    hasAired = com.nuvio.app.features.player.skip.PlayerNextEpisodeRules.hasEpisodeAired(video.released),
+                )
+            }
+            val currentRef = episodeRefs.firstOrNull {
+                it.season == curSeason && it.episode == curEpisode
+            } ?: BestCineCastEpisodeRef(
+                videoId = activeVideoId ?: buildPlaybackVideoId(parentMetaId, curSeason, curEpisode, parentMetaId),
+                season = curSeason,
+                episode = curEpisode,
+                title = activeEpisodeTitle.orEmpty(),
+                thumbnail = activeEpisodeThumbnail,
+                overview = activePauseDescription,
+            )
+            BestCineCastSeriesContext(
+                parentMetaId = parentMetaId,
+                parentMetaType = parentMetaType,
+                contentType = contentType,
+                seriesTitle = title,
+                episodes = episodeRefs,
+                currentEpisode = currentRef,
+                bingeGroup = currentStreamBingeGroup,
+                providerAddonId = activeProviderAddonId,
+                providerName = activeProviderName,
+                streamName = activeStreamTitle,
+                streamSubtitle = activeStreamSubtitle,
+                streamFilename = activeTorrentFilename ?: activeStreamFilename,
+                wasP2p = activeTorrentInfoHash != null,
+                playbackSessionTemplate = playbackSession,
+            )
+        }
+    }
     BestCineCastDialog(
         visible = showCastDialog,
         media = if (showCastDialog) {
@@ -2076,6 +2214,8 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMsProvider: 
                     isLive = false,
                     startPositionMs = displayedPositionMsProvider(),
                     durationMs = playbackSnapshot.durationMs,
+                    isP2pSource = activeTorrentInfoHash != null,
+                    seriesContext = castSeriesContext,
                 )
             }
         } else {

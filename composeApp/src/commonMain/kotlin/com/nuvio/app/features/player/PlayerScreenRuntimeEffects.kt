@@ -23,6 +23,7 @@ import com.nuvio.app.features.addons.AddonPlayerAction
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamRequest
+import com.nuvio.app.bestcine.cast.BestCineCastController
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.p2p.P2pStreamingState
 import com.nuvio.app.features.player.skip.AutoSkipSegmentType
@@ -184,6 +185,9 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         activeTorrentTrackers,
         p2pSettingsUiState.p2pEnabled,
     ) {
+        if (BestCineCastController.isCastingP2p()) {
+            return@LaunchedEffect
+        }
         val infoHash = activeTorrentInfoHash
         if (infoHash == null) {
             p2pResolvedSourceUrl = null
@@ -477,7 +481,9 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
                 PlayerLaunchStore.markExited(launchId)
             }
             playerController?.clearNowPlayingInfo()
-            P2pStreamingEngine.shutdown()
+            if (!BestCineCastController.isCastingP2p()) {
+                P2pStreamingEngine.shutdown()
+            }
             cancelNextEpisodePreload()
             PlayerStreamsRepository.clearAll()
         }

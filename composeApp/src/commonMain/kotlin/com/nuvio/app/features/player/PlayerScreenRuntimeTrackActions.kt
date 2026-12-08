@@ -164,15 +164,22 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                     }
                     preferredSubtitleSelectionApplied = true
                     isUserExplicitSubtitleSelection = true
-                } else if (belongsToCurrentItem) {
+                } else {
                     val fetchKey = addonSubtitleFetchKey.takeUnless {
                         activeSourceUrl.startsWith("file:") && externalSubtitles.isNotEmpty()
                     }
                     if (fetchKey != null && autoFetchedAddonSubtitlesForKey != fetchKey) return false
 
-                    val subtitle = findPersistedAddonSubtitle(addonSubtitles, preference)
+                    // Em outro episodio da mesma serie (!belongsToCurrentItem), nunca reaproveita
+                    // a URL do episodio anterior — casa apenas por idioma/addon/nome nas legendas novas.
+                    val matchPreference = if (belongsToCurrentItem) {
+                        preference
+                    } else {
+                        preference.copy(addonSubtitleUrl = null)
+                    }
+                    val subtitle = findPersistedAddonSubtitle(addonSubtitles, matchPreference)
                     val canRestoreWhileLoading = subtitle != null && (
-                        subtitle.url == preference.addonSubtitleUrl ||
+                        (belongsToCurrentItem && subtitle.url == preference.addonSubtitleUrl) ||
                             preference.addonSubtitleAddonName.isNullOrBlank() ||
                             subtitle.addonName.equals(preference.addonSubtitleAddonName, ignoreCase = true)
                         )
@@ -182,7 +189,9 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                         activeAddonSubtitle = subtitle
                         selectedSubtitleIndex = -1
                         useCustomSubtitles = true
-                        playerController?.setSubtitleUri(subtitle.url)
+                        if (!maybeAutoSyncRestoredSubtitleAtStart(subtitle.url)) {
+                            playerController?.setSubtitleUri(subtitle.url)
+                        }
                         preferredSubtitleSelectionApplied = true
                         isUserExplicitSubtitleSelection = true
                     } else {
@@ -191,11 +200,6 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                         selectedSubtitleIndex = -1
                         useCustomSubtitles = false
                     }
-                } else {
-                    selectedAddonSubtitleId = null
-                    activeAddonSubtitle = null
-                    selectedSubtitleIndex = -1
-                    useCustomSubtitles = false
                 }
             }
         }

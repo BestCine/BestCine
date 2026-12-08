@@ -72,8 +72,33 @@ actual object P2pStreamingEngine {
 
     init {
         Runtime.getRuntime().addShutdownHook(
-            Thread({ runCatching { engine?.close() } }, "nuvio-engine-shutdown"),
+            Thread({
+                runCatching { engine?.close() }
+                runCatching {
+                    val stateDir = DesktopStorage.rootDir.resolve("nuvio-engine/state").toFile()
+                    val cacheDir = DesktopStorage.cacheDir.resolve("nuvio-engine").toFile()
+                    val maxKeep = if (P2pSettingsRepository.uiState.value.cacheSize == P2pCacheSize.NONE) 0 else P2P_PRUNE_MAX_RECENT_TORRENTS
+                    pruneStaleP2pPayloads(cacheDirectory = cacheDir, stateDirectory = stateDir, maxRecentTorrents = maxKeep)
+                }
+            }, "nuvio-engine-shutdown"),
         )
+        scope.launch {
+            startMutex.withLock {
+                if (engine == null) {
+                    runCatching {
+                        P2pSettingsRepository.ensureLoaded()
+                        val stateDir = DesktopStorage.rootDir.resolve("nuvio-engine/state").toFile()
+                        val cacheDir = DesktopStorage.cacheDir.resolve("nuvio-engine").toFile()
+                        migrateNestedPayloadDirectory(cacheDir)
+                        val maxKeep = if (P2pSettingsRepository.uiState.value.cacheSize == P2pCacheSize.NONE) 0 else P2P_PRUNE_MAX_RECENT_TORRENTS
+                        val pruned = pruneStaleP2pPayloads(cacheDirectory = cacheDir, stateDirectory = stateDir, maxRecentTorrents = maxKeep)
+                        if (pruned > 0) {
+                            log.i { "Pruned $pruned stale P2P payload(s) on startup" }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     actual suspend fun startStream(request: P2pStreamRequest): String = withContext(Dispatchers.IO) {
@@ -316,6 +341,15 @@ actual object P2pStreamingEngine {
             "Could not create the Nuvio Engine cache directory"
         }
         migrateNestedPayloadDirectory(cacheDirectory)
+        val maxKeep = if (configurationKey.diskCacheCapacityBytes <= 0L) 0 else P2P_PRUNE_MAX_RECENT_TORRENTS
+        val pruned = pruneStaleP2pPayloads(
+            cacheDirectory = cacheDirectory,
+            stateDirectory = stateDirectory,
+            maxRecentTorrents = maxKeep,
+        )
+        if (pruned > 0) {
+            log.i { "Pruned $pruned stale P2P payload(s) before starting engine" }
+        }
         val activeRuntime = runtime
         return activeRuntime.create(
             buildNuvioEngineConfig(
@@ -347,6 +381,17 @@ actual object P2pStreamingEngine {
                 target.shutdown()
             } catch (error: Exception) {
                 log.w(error) { "Error shutting down Nuvio Engine" }
+            }
+            if (engine == null) {
+                runCatching {
+                    val stateDir = DesktopStorage.rootDir.resolve("nuvio-engine/state").toFile()
+                    val cacheDir = DesktopStorage.cacheDir.resolve("nuvio-engine").toFile()
+                    val maxKeep = if (P2pSettingsRepository.uiState.value.cacheSize == P2pCacheSize.NONE) 0 else P2P_PRUNE_MAX_RECENT_TORRENTS
+                    val pruned = pruneStaleP2pPayloads(cacheDirectory = cacheDir, stateDirectory = stateDir, maxRecentTorrents = maxKeep)
+                    if (pruned > 0) {
+                        log.i { "Pruned $pruned stale P2P payload(s) after engine shutdown" }
+                    }
+                }
             }
         }
     }

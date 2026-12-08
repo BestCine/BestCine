@@ -74,16 +74,58 @@ internal object BestCineTvMatchesParser {
         "^(1|br|brasil|sp|rj|mg|rs|pr|sc|ba|pe|ce|df|go|es|am|pa|nordeste|minas|nacional|saopaulo|riodejaneiro|tv|oficial)$",
     )
     private val SPORTS_CHANNEL_HINT_REGEX = Regex(
-        "esport|sport|futebol|sportv|premiere|espn|caze|combate|tnt|band|globo|sbt|record|dazn|nba|ufc|disney|paramount|redetv|prime",
+        "esport|sport|futebol|sportv|premiere|espn|caze|combate|tnt|space|band|globo|sbt|record|dazn|nba|ufc|disney|paramount|redetv|prime|ge\\s*tv|aberto",
     )
     private val NON_SPORTS_CHANNEL_HINT_REGEX = Regex(
-        "globo\\s*news|band\\s*news|cnn|noticias|jornal",
+        "globo\\s*news|band\\s*news|record\\s*news|cnn|noticias|jornal|jovem\\s*pan",
+    )
+    private val REPLAY_EPG_REGEX = Regex(
+        "(^|\\b)(vt|reprise|compacto|melhores\\s+momentos|melhores\\s+lances|pos[\\s-]*jogo|pre[\\s-]*jogo|countdown)(\\b|$)",
+    )
+    private val CANCELED_STATUS_REGEX = Regex(
+        "postponed|canceled|cancelled|suspended|abandoned|adiado|cancelado|suspenso|tbd",
+    )
+    private val EPG_LINE_TIME_REGEX = Regex(
+        "(\\d{2}):(\\d{2})\\s*[–—-]\\s*(\\d{2}):(\\d{2})",
+    )
+    private val GENERIC_EPG_TITLE_REGEX = Regex(
+        "^(ao\\s*vivo|programacao|sem\\s+informac|canal\\s+ao\\s+vivo|transmissao\\s+ao\\s+vivo|em\\s+breve)",
     )
 
     private val TEAM_NOISE_WORDS = setOf(
-        "fc", "sc", "ec", "ac", "cf", "cr", "ca", "cd", "se", "aa", "ad",
+        "fc", "sc", "ec", "ac", "cf", "cr", "ca", "cd", "se", "aa", "ad", "afc",
         "club", "clube", "athletic", "atletico", "sport", "esporte", "real",
-        "city", "united", "sao", "santa", "santo", "novo", "nova", "rb",
+        "city", "united", "sao", "santa", "santo", "novo", "nova", "rb", "de", "da", "do",
+        "los", "las", "san", "new", "the", "grand", "prix", "grande", "premio", "formula",
+    )
+
+    private val TEAM_EN_PT_ALIASES = mapOf(
+        "bayern munich" to listOf("bayern", "munique"),
+        "inter milan" to listOf("internazionale", "inter"),
+        "ac milan" to listOf("milan"),
+        "manchester city" to listOf("man city", "manchester city"),
+        "manchester united" to listOf("man united", "manchester united", "man utd"),
+        "paris saint germain" to listOf("psg", "paris"),
+        "atletico madrid" to listOf("atletico de madrid", "atletico madrid"),
+        "atletico mineiro" to listOf("atletico mg", "atletico-mg", "mineiro"),
+        "athletico paranaense" to listOf("athletico pr", "athletico-pr", "paranaense"),
+        "brazil" to listOf("brasil"),
+        "germany" to listOf("alemanha"),
+        "spain" to listOf("espanha"),
+        "france" to listOf("franca"),
+        "england" to listOf("inglaterra"),
+        "italy" to listOf("italia"),
+        "netherlands" to listOf("holanda", "paises baixos"),
+        "uruguay" to listOf("uruguai"),
+        "paraguay" to listOf("paraguai"),
+        "switzerland" to listOf("suica"),
+        "belgium" to listOf("belgica"),
+        "croatia" to listOf("croacia"),
+        "poland" to listOf("polonia"),
+        "japan" to listOf("japao"),
+        "morocco" to listOf("marrocos"),
+        "united states" to listOf("estados unidos", "eua"),
+        "qatar" to listOf("catar"),
     )
 
     suspend fun fetchDailyMatches(nowEpochMs: Long = bestCineCurrentTimeMillis()): BestCineMatchesResult = coroutineScope {
@@ -126,7 +168,7 @@ internal object BestCineTvMatchesParser {
 
         val espnSoccerMatches = fetchEspnLeagues(
             leagues = ESPN_SOCCER_LEAGUES,
-            filterTodayOrLive = false,
+            filterTodayOrLive = true,
             nowEpochMs = nowEpochMs,
         )
         val combinedFallback = sortMatches(espnSoccerMatches + multiSportMatches)
@@ -193,7 +235,9 @@ internal object BestCineTvMatchesParser {
         val startSec = extractAttr(article, "data-ts")?.trim()?.toLongOrNull() ?: return null
         val startMs = startSec * 1000L
 
-        val state = when (extractAttr(article, "data-status")?.trim()?.lowercase()) {
+        val rawStatus = extractAttr(article, "data-status")?.trim()?.lowercase().orEmpty()
+        if (CANCELED_STATUS_REGEX.containsMatchIn(rawStatus)) return null
+        val state = when (rawStatus) {
             "live" -> BestCineMatchState.LIVE
             "final", "finished", "ft" -> BestCineMatchState.FINISHED
             else -> BestCineMatchState.UPCOMING
@@ -265,6 +309,7 @@ internal object BestCineTvMatchesParser {
             home = home,
             away = away,
             broadcasts = broadcasts.toList(),
+            broadcastsFromBrazilianGuide = true,
         )
     }
 
@@ -329,6 +374,16 @@ internal object BestCineTvMatchesParser {
                     ?.jsonObjectOrNull()
                     ?: continue
 
+                val statusBlob = listOfNotNull(
+                    statusType["name"]?.stringOrNull(),
+                    statusType["description"]?.stringOrNull(),
+                    statusType["shortDetail"]?.stringOrNull(),
+                    statusType["detail"]?.stringOrNull(),
+                ).joinToString(" ").lowercase()
+                if (CANCELED_STATUS_REGEX.containsMatchIn(statusBlob)) {
+                    continue
+                }
+
                 val state = when (statusType["state"]?.stringOrNull()?.lowercase()) {
                     "in" -> BestCineMatchState.LIVE
                     "post" -> BestCineMatchState.FINISHED
@@ -356,12 +411,11 @@ internal object BestCineTvMatchesParser {
                 )
                 if (home == null && away == null && resolvedTitle.isBlank()) continue
 
-                val rawBroadcasts = parseEspnBroadcasts(comp)
-                val broadcasts = if (sportCategory == BestCineSportCategory.FUTEBOL) {
-                    rawBroadcasts
-                } else {
-                    resolveBrBroadcastsForSport(sportCategory, rawBroadcasts)
-                }
+                // A API da ESPN informa emissoras americanas (NBC, ABC, ESPN EUA, TNT EUA, etc.)
+                // que não refletem os direitos de transmissão no Brasil. Em vez de chutar canais
+                // fixos ou casar emissoras gringas com canais BR, deixamos a confirmação real para
+                // a varredura de EPG nos canais do usuário.
+                val broadcasts = emptyList<String>()
 
                 val eventId = event["id"]?.stringOrNull().orEmpty()
                 val compId = comp["id"]?.stringOrNull().orEmpty()
@@ -394,6 +448,7 @@ internal object BestCineTvMatchesParser {
                     away = away,
                     broadcasts = broadcasts,
                     sportCategory = sportCategory,
+                    broadcastsFromBrazilianGuide = false,
                 )
             }
         }
@@ -484,36 +539,16 @@ internal object BestCineTvMatchesParser {
         else -> abbr?.takeIf { it.isNotBlank() }
     }
 
-    private fun resolveBrBroadcastsForSport(
-        sportCategory: BestCineSportCategory,
-        espnBroadcasts: List<String>,
-    ): List<String> {
-        val defaults = when (sportCategory) {
-            BestCineSportCategory.BASQUETE -> listOf("ESPN", "ESPN 2", "BandSports")
-            BestCineSportCategory.LUTAS -> listOf("UFC Fight Pass", "Combate", "Band")
-            BestCineSportCategory.AUTOMOBILISMO -> listOf("Band", "BandSports")
-            BestCineSportCategory.FUTEBOL_AMERICANO -> listOf("ESPN", "ESPN 2", "RedeTV", "CazéTV")
-            BestCineSportCategory.TENIS -> listOf("ESPN", "ESPN 2", "ESPN 3")
-            BestCineSportCategory.FUTEBOL -> emptyList()
-        }
-        val filteredEspn = espnBroadcasts.filter { raw ->
-            val lower = raw.lowercase()
-            SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(lower)
-        }
-        val merged = linkedSetOf<String>()
-        merged.addAll(defaults)
-        merged.addAll(filteredEspn)
-        return merged.toList()
-    }
-
     private fun isBrtTodayOrLive(
         utcMillis: Long,
         state: BestCineMatchState,
         nowEpochMs: Long,
     ): Boolean {
-        if (state == BestCineMatchState.LIVE) return true
-        if (utcMillis <= 0L) return false
-        return brtEpochDay(utcMillis) == brtEpochDay(nowEpochMs)
+        if (utcMillis <= 0L) return state == BestCineMatchState.LIVE
+        if (brtEpochDay(utcMillis) == brtEpochDay(nowEpochMs)) {
+            return state != BestCineMatchState.LIVE || (nowEpochMs - utcMillis) <= 6L * 3_600_000L
+        }
+        return state == BestCineMatchState.LIVE && (nowEpochMs - utcMillis) in 0L..(6L * 3_600_000L)
     }
 
     private fun brtEpochDay(utcMillis: Long): Long {
@@ -523,33 +558,9 @@ internal object BestCineTvMatchesParser {
         return q
     }
 
-    private fun parseEspnBroadcasts(comp: JsonObject): List<String> {
-        val ranked = mutableListOf<Pair<Int, String>>()
-        comp["broadcasts"]?.jsonArrayOrNull().orEmpty().forEach { bEl ->
-            val b = bEl.jsonObjectOrNull() ?: return@forEach
-            val rank = if (b["market"]?.stringOrNull() == "national") 0 else 1
-            b["names"]?.jsonArrayOrNull().orEmpty().forEach { nameEl ->
-                nameEl.stringOrNull()?.let { ranked += rank to it }
-            }
-        }
-        if (ranked.isEmpty()) {
-            comp["geoBroadcasts"]?.jsonArrayOrNull().orEmpty().forEach { gEl ->
-                val g = gEl.jsonObjectOrNull() ?: return@forEach
-                val marketType = g["market"]?.jsonObjectOrNull()?.get("type")?.stringOrNull()
-                val rank = if (marketType.equals("national", ignoreCase = true)) 0 else 1
-                g["media"]?.jsonObjectOrNull()?.get("shortName")?.stringOrNull()?.let {
-                    ranked += rank to it
-                }
-            }
-        }
-        val seen = hashSetOf<String>()
-        return ranked.sortedBy { it.first }
-            .map { it.second }
-            .filter { seen.add(it.lowercase()) }
-    }
-
     fun plainChannelKey(name: String): String {
         val folded = foldPortugueseAccents(name).lowercase()
+            .replace("+", " plus ")
         val withoutQuality = CHANNEL_QUALITY_TAG_REGEX.replace(folded, " ")
         return buildString(withoutQuality.length) {
             for (ch in withoutQuality) {
@@ -593,30 +604,244 @@ internal object BestCineTvMatchesParser {
     fun findEpgChannelsForMatch(
         channels: List<BestCineTvChannel>,
         match: BestCineSportsMatch,
-    ): List<BestCineTvChannel> {
-        val homeName = match.home?.name ?: return emptyList()
-        val awayName = match.away?.name ?: return emptyList()
-        val homeTokens = significantTeamTokens(homeName)
-        val awayTokens = significantTeamTokens(awayName)
-        if (homeTokens.isEmpty() || awayTokens.isEmpty()) return emptyList()
+    ): List<BestCineTvChannel> = findEpgChannelHitsForMatch(channels, match).map { it.channel }
 
-        return channels.filter { ch ->
-            if (ch.epgSummary.isBlank()) return@filter false
+    fun findEpgChannelHitsForMatch(
+        channels: List<BestCineTvChannel>,
+        match: BestCineSportsMatch,
+    ): List<BestCineEpgChannelHit> {
+        if (channels.isEmpty()) return emptyList()
+        val kickoffBrtMin = if (match.kickoffMs > 0L) brtMinuteOfDay(match.kickoffMs) else null
+        val hits = mutableListOf<BestCineEpgChannelHit>()
+
+        for (ch in channels) {
+            if (ch.epgSummary.isBlank()) continue
             val normChannel = foldPortugueseAccents("${ch.group} ${ch.name}").lowercase()
-            if (NON_SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(normChannel)) return@filter false
-            if (!SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(normChannel)) return@filter false
-            val normEpg = foldPortugueseAccents(ch.epgSummary).lowercase()
-            homeTokens.any { normEpg.contains(it) } && awayTokens.any { normEpg.contains(it) }
+            if (NON_SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(normChannel)) continue
+            if (!SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(normChannel)) continue
+
+            val matchedLine = findMatchingEpgLineForMatch(ch.epgSummary, match, kickoffBrtMin) ?: continue
+            val isLiveLine = matchedLine.contains("agora", ignoreCase = true)
+            hits += BestCineEpgChannelHit(
+                channel = ch,
+                matchedProgramLine = matchedLine,
+                isLiveNow = isLiveLine,
+            )
+        }
+
+        return hits.sortedWith(
+            compareByDescending<BestCineEpgChannelHit> { it.isLiveNow }
+                .thenBy { it.channel.name.lowercase() },
+        )
+    }
+
+    fun hasAvailableChannelForMatch(
+        channels: List<BestCineTvChannel>,
+        match: BestCineSportsMatch,
+    ): Boolean {
+        if (channels.isEmpty()) return true
+        if (findEpgChannelHitsForMatch(channels, match).isNotEmpty()) return true
+        return match.broadcasts.any { broadcastName ->
+            val matched = findMatchingChannel(channels, broadcastName) ?: return@any false
+            !auditBroadcastChannelAgainstEpg(matched, match).isConflictingNow
         }
     }
 
-    private fun significantTeamTokens(teamName: String): List<String> {
-        val folded = foldPortugueseAccents(teamName).lowercase()
-        val full = folded.trim()
-        val words = folded.split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 4 && it !in TEAM_NOISE_WORDS }
-        return (listOf(full) + words).distinct().filter { it.length >= 3 }
+    fun auditBroadcastChannelAgainstEpg(
+        channel: BestCineTvChannel?,
+        match: BestCineSportsMatch,
+    ): BestCineBroadcastEpgAudit {
+        if (channel == null || channel.epgSummary.isBlank()) {
+            return BestCineBroadcastEpgAudit()
+        }
+        val kickoffBrtMin = if (match.kickoffMs > 0L) brtMinuteOfDay(match.kickoffMs) else null
+        val hitLine = findMatchingEpgLineForMatch(channel.epgSummary, match, kickoffBrtMin)
+        if (hitLine != null) {
+            return BestCineBroadcastEpgAudit(isConfirmedByEpg = true)
+        }
+        if (match.state != BestCineMatchState.LIVE) {
+            return BestCineBroadcastEpgAudit()
+        }
+        val currentTitle = extractCurrentEpgTitle(channel) ?: return BestCineBroadcastEpgAudit()
+        if (isGenericEpgTitle(currentTitle, channel.name)) {
+            return BestCineBroadcastEpgAudit()
+        }
+        return BestCineBroadcastEpgAudit(
+            isConfirmedByEpg = false,
+            isConflictingNow = true,
+            currentProgramTitle = currentTitle,
+        )
     }
+
+    private fun extractCurrentEpgTitle(channel: BestCineTvChannel): String? {
+        channel.epgWindow?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val nowLine = channel.epgSummary.lineSequence()
+            .map(String::trim)
+            .firstOrNull { it.contains("agora", ignoreCase = true) }
+            ?: return null
+        val closeParenIdx = nowLine.indexOf(')')
+        val colonIdx = if (closeParenIdx >= 0) {
+            nowLine.indexOf(':', startIndex = closeParenIdx + 1)
+        } else {
+            nowLine.indexOf(':')
+        }
+        if (colonIdx < 0) return null
+        return nowLine.substring(colonIdx + 1).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun isGenericEpgTitle(title: String, channelName: String): Boolean {
+        val normTitle = foldPortugueseAccents(title).lowercase().trim()
+        if (normTitle.length < 3 || GENERIC_EPG_TITLE_REGEX.containsMatchIn(normTitle)) return true
+        val titleKey = plainChannelKey(title)
+        val chKey = plainChannelKey(channelName)
+        if (titleKey.isNotEmpty() && chKey.isNotEmpty()) {
+            if (titleKey == chKey) return true
+            if (chKey.startsWith(titleKey) && CHANNEL_VARIANT_SUFFIX_REGEX.matches(chKey.removePrefix(titleKey))) return true
+            if (titleKey.startsWith(chKey) && CHANNEL_VARIANT_SUFFIX_REGEX.matches(titleKey.removePrefix(chKey))) return true
+        }
+        return false
+    }
+
+    private fun findMatchingEpgLineForMatch(
+        epgSummary: String,
+        match: BestCineSportsMatch,
+        kickoffBrtMin: Int?,
+    ): String? {
+        val lines = epgSummary.lineSequence()
+            .map(String::trim)
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.startsWith("📺") &&
+                    !line.startsWith("Canal ao vivo", ignoreCase = true)
+            }
+            .toList()
+        if (lines.isEmpty()) return null
+
+        var bestLine: String? = null
+        var bestScore = -1
+        for (line in lines) {
+            val normLine = foldPortugueseAccents(line).lowercase()
+            if (REPLAY_EPG_REGEX.containsMatchIn(normLine)) continue
+            if (!matchesEpgLineContent(normLine, match)) continue
+
+            val isNowLine = normLine.contains("agora")
+            val timeScore = scoreEpgLineTime(line, isNowLine, match.state, kickoffBrtMin)
+            if (timeScore < 0) continue
+
+            val score = timeScore + if (isNowLine && match.state == BestCineMatchState.LIVE) 50 else 0
+            if (score > bestScore) {
+                bestScore = score
+                bestLine = line
+            }
+        }
+        return bestLine
+    }
+
+    private fun scoreEpgLineTime(
+        line: String,
+        isNowLine: Boolean,
+        state: BestCineMatchState,
+        kickoffBrtMin: Int?,
+    ): Int {
+        if (isNowLine && state == BestCineMatchState.LIVE) return 100
+        if (kickoffBrtMin == null) return 10
+        val m = EPG_LINE_TIME_REGEX.find(line) ?: return 10
+        val sh = m.groupValues[1].toIntOrNull() ?: return 10
+        val sm = m.groupValues[2].toIntOrNull() ?: return 10
+        val eh = m.groupValues[3].toIntOrNull() ?: return 10
+        val em = m.groupValues[4].toIntOrNull() ?: return 10
+        if (sh !in 0..23 || sm !in 0..59 || eh !in 0..23 || em !in 0..59) return 10
+        val startMin = sh * 60 + sm
+        val endMin = eh * 60 + em
+        val diffStart = signedMinuteDiff(startMin, kickoffBrtMin)
+        val inWindow = isMinuteInWindow(kickoffBrtMin, startMin, endMin)
+        if (inWindow || diffStart in -90..90) return 80
+        if (diffStart in -150..240) return 30
+        return -1
+    }
+
+    private fun signedMinuteDiff(a: Int, b: Int): Int {
+        var d = (a - b) % 1440
+        if (d > 720) d -= 1440
+        if (d < -720) d += 1440
+        return d
+    }
+
+    private fun isMinuteInWindow(target: Int, start: Int, end: Int): Boolean {
+        val adjStart = (start - 30 + 1440) % 1440
+        return if (end >= adjStart) {
+            target in adjStart..end
+        } else {
+            target >= adjStart || target <= end
+        }
+    }
+
+    private fun matchesEpgLineContent(
+        normLine: String,
+        match: BestCineSportsMatch,
+    ): Boolean {
+        if (match.sportCategory == BestCineSportCategory.AUTOMOBILISMO) {
+            val hasF1 = normLine.contains("formula 1") || Regex("\\bf1\\b").containsMatchIn(normLine) ||
+                normLine.contains("grande premio")
+            if (!hasF1) return false
+            val keywords = significantTeamTokens("${match.title} ${match.league}")
+            return keywords.isEmpty() || keywords.any { containsTokenBoundary(normLine, it) }
+        }
+
+        val homeName = match.home?.name.orEmpty()
+        val awayName = match.away?.name.orEmpty()
+        val homeTokens = significantTeamTokens(homeName)
+        val awayTokens = significantTeamTokens(awayName)
+
+        if (homeTokens.isNotEmpty() && awayTokens.isNotEmpty()) {
+            val hasHome = homeTokens.any { containsTokenBoundary(normLine, it) }
+            val hasAway = awayTokens.any { containsTokenBoundary(normLine, it) }
+            if (hasHome && hasAway) return true
+        }
+
+        if (match.sportCategory == BestCineSportCategory.LUTAS) {
+            val hasUfc = normLine.contains("ufc") || normLine.contains("mma")
+            if (hasUfc) {
+                val fighterTokens = (homeTokens + awayTokens).distinct()
+                if (fighterTokens.any { containsTokenBoundary(normLine, it) }) return true
+                val eventNum = Regex("\\bufc\\s+(\\d{2,4})\\b").find(foldPortugueseAccents(match.title).lowercase())
+                if (eventNum != null && normLine.contains("ufc ${eventNum.groupValues[1]}")) return true
+            }
+        }
+
+        return false
+    }
+
+    private fun containsTokenBoundary(haystack: String, needle: String): Boolean {
+        if (needle.isEmpty()) return false
+        var idx = haystack.indexOf(needle)
+        while (idx >= 0) {
+            val leftOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+            val end = idx + needle.length
+            val rightOk = end == haystack.length || !haystack[end].isLetterOrDigit()
+            if (leftOk && rightOk) return true
+            idx = haystack.indexOf(needle, idx + 1)
+        }
+        return false
+    }
+
+    private fun significantTeamTokens(teamName: String): List<String> {
+        val folded = foldPortugueseAccents(teamName).lowercase().trim()
+        if (folded.isEmpty()) return emptyList()
+        val cleaned = folded.replace(Regex("[^a-z0-9]+"), " ").trim()
+        val tokens = linkedSetOf<String>()
+        if (cleaned.length >= 3) tokens += cleaned
+        TEAM_EN_PT_ALIASES[cleaned]?.forEach { alias ->
+            if (alias.length >= 3) tokens += alias
+        }
+        cleaned.split(' ')
+            .filter { it.length >= 4 && it !in TEAM_NOISE_WORDS }
+            .forEach { tokens += it }
+        return tokens.toList()
+    }
+
+    private fun brtMinuteOfDay(utcMillis: Long): Int =
+        ((((utcMillis / 60_000L) - 180L) % 1440L) + 1440L).toInt() % 1440
 
     internal fun formatChannelDisplayName(raw: String): String {
         return raw.trim()

@@ -188,6 +188,81 @@ class P2pStreamingEngineAndroidTest {
         }
     }
 
+    @Test
+    fun pruneStalePayloadsKeepsAtMostTwoRecentTorrentsAndCleansOrphanResume() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        val stateDirectory = Files.createTempDirectory("nuvio-engine-state-").toFile()
+        try {
+            val nowMs = 1_750_000_000_000L
+            val hourMs = 60L * 60L * 1000L
+            val resumeDir = File(stateDirectory, "nuvio-engine-state/resume").apply { mkdirs() }
+            val dhtFile = File(stateDirectory, "nuvio-engine-state/session.dht").apply { writeText("dht") }
+
+            fun createTorrent(id: String, ageHours: Long): File {
+                val dir = File(cacheDirectory, "payload/$id").apply { mkdirs() }
+                val media = File(dir, "video.mkv").apply { writeText(id) }
+                val ts = nowMs - ageHours * hourMs
+                media.setLastModified(ts)
+                dir.setLastModified(ts)
+                File(resumeDir, "$id.resume").writeText("resume-$id")
+                return dir
+            }
+
+            val recent1 = createTorrent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1)
+            val recent2 = createTorrent("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 4)
+            val recent3Excess = createTorrent("cccccccccccccccccccccccccccccccccccccccc", 8)
+            val staleOld = createTorrent("dddddddddddddddddddddddddddddddddddddddd", 36)
+
+            val removed = pruneStaleP2pPayloads(
+                cacheDirectory = cacheDirectory,
+                stateDirectory = stateDirectory,
+                maxRecentTorrents = 2,
+                maxAgeMs = 24L * hourMs,
+                nowMs = nowMs,
+            )
+
+            assertEquals(2, removed)
+            assertTrue(recent1.exists())
+            assertTrue(recent2.exists())
+            assertFalse(recent3Excess.exists())
+            assertFalse(staleOld.exists())
+            assertTrue(File(resumeDir, "${recent1.name}.resume").exists())
+            assertTrue(File(resumeDir, "${recent2.name}.resume").exists())
+            assertFalse(File(resumeDir, "${recent3Excess.name}.resume").exists())
+            assertFalse(File(resumeDir, "${staleOld.name}.resume").exists())
+            assertTrue(dhtFile.exists())
+        } finally {
+            cacheDirectory.deleteRecursively()
+            stateDirectory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pruneStalePayloadsRemovesAllWhenMaxRecentIsZero() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        try {
+            val nowMs = 1_750_000_000_000L
+            val dir = File(cacheDirectory, "payload/$TORRENT_ID").apply { mkdirs() }
+            File(dir, "video.mkv").apply {
+                writeText("recent")
+                setLastModified(nowMs - 1_000L)
+            }
+            dir.setLastModified(nowMs - 1_000L)
+
+            val removed = pruneStaleP2pPayloads(
+                cacheDirectory = cacheDirectory,
+                maxRecentTorrents = 0,
+                maxAgeMs = P2P_PRUNE_MAX_AGE_MS,
+                nowMs = nowMs,
+            )
+
+            assertEquals(1, removed)
+            assertFalse(dir.exists())
+        } finally {
+            cacheDirectory.deleteRecursively()
+        }
+    }
+
     private companion object {
         const val TORRENT_ID = "0123456789abcdef0123456789abcdef01234567"
     }

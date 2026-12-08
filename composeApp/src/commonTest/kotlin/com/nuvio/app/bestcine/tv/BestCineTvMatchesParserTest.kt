@@ -123,15 +123,17 @@ class BestCineTvMatchesParserTest {
         assertEquals("soccer/bra.1/777", match.id)
         assertEquals("20:00", match.kickoffLabel)
         assertEquals("2", match.home?.score)
-        assertEquals(listOf("Premiere"), match.broadcasts)
+        assertTrue(match.broadcasts.isEmpty()) // ESPN API não chuta canais BR sem confirmação no EPG
 
         val channels = listOf(
-            BestCineTvChannel("bc_p", "Premiere Clube", "Canais | Premiere", null, null, "Agora (19:45-22:00): São Paulo x Grêmio"),
-            BestCineTvChannel("bc_n", "Globo News", "Canais | Notícias", null, null, "Agora (19:00-21:00): São Paulo e Grêmio na política"),
+            BestCineTvChannel("bc_p", "Premiere Clube", "Canais | Premiere", null, null, "🔴 Agora (19:45–22:00): São Paulo x Grêmio"),
+            BestCineTvChannel("bc_r", "ESPN 5", "Canais | Esportes", null, null, "🔴 Agora (19:45–22:00): VT - São Paulo x Grêmio"),
+            BestCineTvChannel("bc_n", "Globo News", "Canais | Notícias", null, null, "🔴 Agora (19:00–21:00): São Paulo e Grêmio na política"),
         )
         val epgHits = BestCineTvMatchesParser.findEpgChannelsForMatch(channels, match)
         assertEquals(1, epgHits.size)
         assertNotNull(epgHits.firstOrNull { it.id == "bc_p" })
+        assertTrue(epgHits.none { it.id == "bc_r" })
         assertTrue(epgHits.none { it.id == "bc_n" })
     }
 
@@ -182,8 +184,29 @@ class BestCineTvMatchesParserTest {
         assertEquals(1, nba.size)
         assertEquals(BestCineSportCategory.BASQUETE, nba.first().sportCategory)
         assertEquals("Pistons", nba.first().home?.name)
-        assertTrue(nba.first().broadcasts.contains("ESPN"))
-        assertTrue(nba.first().broadcasts.contains("BandSports"))
+        assertTrue(nba.first().broadcasts.isEmpty())
+
+        val epgNbaChannels = listOf(
+            BestCineTvChannel(
+                "bc_espn3",
+                "ESPN 3",
+                "Canais | Esportes",
+                null,
+                null,
+                "🔴 Agora (19:00–20:30): SportsCenter\n📅 20:30–23:00 · NBA: Detroit Pistons x Boston Celtics - Ao Vivo",
+            ),
+            BestCineTvChannel(
+                "bc_espn1",
+                "ESPN",
+                "Canais | Esportes",
+                null,
+                null,
+                "🔴 Agora (20:00–22:00): Linha de Passe",
+            ),
+        )
+        val nbaHits = BestCineTvMatchesParser.findEpgChannelHitsForMatch(epgNbaChannels, nba.first())
+        assertEquals(1, nbaHits.size)
+        assertEquals("bc_espn3", nbaHits.first().channel.id)
 
         val ufcPayload = """
             {
@@ -217,8 +240,7 @@ class BestCineTvMatchesParserTest {
         assertEquals(BestCineSportCategory.LUTAS, ufc.first().sportCategory)
         assertEquals("Charles Oliveira", ufc.first().home?.name)
         assertEquals("Max Holloway", ufc.first().away?.name)
-        assertTrue(ufc.first().broadcasts.contains("UFC Fight Pass"))
-        assertTrue(ufc.first().broadcasts.contains("Combate"))
+        assertTrue(ufc.first().broadcasts.isEmpty())
 
         val f1Payload = """
             {
@@ -253,6 +275,40 @@ class BestCineTvMatchesParserTest {
         assertEquals(BestCineSportCategory.AUTOMOBILISMO, f1.first().sportCategory)
         assertEquals("Fórmula 1 · Corrida", f1.first().league)
         assertEquals("Grande Prêmio do Brasil", f1.first().home?.name)
-        assertEquals(listOf("Band", "BandSports"), f1.first().broadcasts)
+        assertTrue(f1.first().broadcasts.isEmpty())
+
+        val f1Channels = listOf(
+            BestCineTvChannel("bc_band", "Band SP", "Canais | Abertos", null, null, "📅 14:00–16:00 · Fórmula 1: Grande Prêmio do Brasil - Corrida"),
+            BestCineTvChannel("bc_sbt", "SBT", "Canais | Abertos", null, null, "📅 14:00–16:00 · Domingo Legal"),
+        )
+        val f1Hits = BestCineTvMatchesParser.findEpgChannelsForMatch(f1Channels, f1.first())
+        assertEquals(1, f1Hits.size)
+        assertEquals("bc_band", f1Hits.first().id)
+
+        // Auditoria de conflito ao vivo vs EPG genérico
+        val liveMatch = BestCineSportsMatch(
+            id = "fnt/live1",
+            league = "Brasileirão",
+            title = "Flamengo x Palmeiras",
+            state = BestCineMatchState.LIVE,
+            home = BestCineSportsTeam("Flamengo", "FLA"),
+            away = BestCineSportsTeam("Palmeiras", "PAL"),
+            broadcasts = listOf("Globo", "Premiere 2"),
+            broadcastsFromBrazilianGuide = true,
+        )
+        val globoOther = BestCineTvChannel("bc_g", "Globo SP", "Canais | Abertos", null, null, "🔴 Agora (20:30–21:30): Jornal Nacional")
+        val premiereGeneric = BestCineTvChannel("bc_p2", "Premiere 2", "Canais | Esportes", null, null, "🔴 Agora (20:00–22:00): Premiere 2")
+        val auditGlobo = BestCineTvMatchesParser.auditBroadcastChannelAgainstEpg(globoOther, liveMatch)
+        val auditPrem2 = BestCineTvMatchesParser.auditBroadcastChannelAgainstEpg(premiereGeneric, liveMatch)
+        assertTrue(auditGlobo.isConflictingNow)
+        assertEquals("Jornal Nacional", auditGlobo.currentProgramTitle)
+        assertTrue(!auditPrem2.isConflictingNow)
+
+        // Só exibe jogos que possuem canal disponível na grade do usuário
+        val noChannelNba = nba.first()
+        assertTrue(!BestCineTvMatchesParser.hasAvailableChannelForMatch(listOf(globoOther), noChannelNba))
+        assertTrue(BestCineTvMatchesParser.hasAvailableChannelForMatch(epgNbaChannels, noChannelNba))
+        val disneyCh = BestCineTvChannel("bc_d1", "Disney Plus 1", "Canais | Disney Plus", null, null, "")
+        assertEquals("bc_d1", BestCineTvMatchesParser.findMatchingChannel(listOf(disneyCh), "Disney+")?.id)
     }
 }

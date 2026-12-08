@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Wifi
@@ -528,6 +530,113 @@ fun BestCineCastDialog(
                                                     modifier = Modifier.size(18.dp),
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+
+                                val nextEp = castState.nextEpisode
+                                if (nextEp != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = Color.Black.copy(alpha = 0.24f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        BestCineCastController.playNextEpisodeOnTv(triggeredAutomatically = false)
+                                                    },
+                                                    enabled = !castState.isLoadingNextEpisode,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(36.dp),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = BestCineBranding.PrimaryBlue,
+                                                        contentColor = Color.White,
+                                                    ),
+                                                ) {
+                                                    if (castState.isLoadingNextEpisode) {
+                                                        NuvioLoadingIndicator(size = 15.dp, color = Color.White)
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.SkipNext,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Text(
+                                                        text = if (castState.isLoadingNextEpisode) {
+                                                            "Buscando ${nextEp.displayLabel}..."
+                                                        } else {
+                                                            "Próximo (${nextEp.displayLabel})"
+                                                        },
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+
+                                                val autoActive = castState.autoPlayNextEpisode
+                                                Surface(
+                                                    onClick = { BestCineCastController.toggleAutoPlayNextEpisode() },
+                                                    shape = CircleShape,
+                                                    color = if (autoActive) {
+                                                        BestCineBranding.PrimaryBlue.copy(alpha = 0.34f)
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.08f)
+                                                    },
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (autoActive) {
+                                                            BestCineBranding.PrimaryBlueBright.copy(alpha = 0.72f)
+                                                        } else {
+                                                            Color.White.copy(alpha = 0.16f)
+                                                        },
+                                                    ),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Autorenew,
+                                                            contentDescription = null,
+                                                            tint = if (autoActive) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        Text(
+                                                            text = if (autoActive) "Auto ON" else "Auto OFF",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (autoActive) Color.White else Color(0xFFCBD5E1),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = if (castState.autoPlayNextEpisode) {
+                                                    "Automático ativo: ao finalizar na TV, tenta iniciar ${nextEp.displayLabel} usando a mesma fonte."
+                                                } else {
+                                                    "Usa a mesma fonte em ${nextEp.displayLabel}. Ative Auto para avançar sozinho ao terminar."
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF94A3B8),
+                                            )
                                         }
                                     }
                                 }

@@ -123,6 +123,19 @@ data class BestCineSportsMatch(
     val away: BestCineSportsTeam? = null,
     val broadcasts: List<String> = emptyList(),
     val sportCategory: BestCineSportCategory = BestCineSportCategory.FUTEBOL,
+    val broadcastsFromBrazilianGuide: Boolean = false,
+)
+
+data class BestCineEpgChannelHit(
+    val channel: BestCineTvChannel,
+    val matchedProgramLine: String,
+    val isLiveNow: Boolean,
+)
+
+data class BestCineBroadcastEpgAudit(
+    val isConfirmedByEpg: Boolean = false,
+    val isConflictingNow: Boolean = false,
+    val currentProgramTitle: String? = null,
 )
 
 enum class BestCineMatchesSource {

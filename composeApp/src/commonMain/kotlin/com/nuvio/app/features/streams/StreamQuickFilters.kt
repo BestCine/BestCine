@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +47,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 @Serializable
 enum class StreamQuickQuality(val label: String) {
@@ -206,63 +209,147 @@ data class StreamQuickFilters(
     }
 }
 
+@Serializable
+internal data class StreamQuickFiltersPayload(
+    val version: Int = 2,
+    val global: StreamQuickFilters = StreamQuickFilters(),
+    val byTitle: Map<String, StreamQuickFilters> = emptyMap(),
+)
+
+internal fun normalizeTitleFilterKey(parentMetaId: String, videoId: String): String? {
+    val parent = parentMetaId.trim()
+    if (parent.isNotEmpty()) return parent
+    val raw = videoId.trim()
+    if (raw.isEmpty()) return null
+    val parts = raw.split(':')
+    // Remove sufixo :temporada:episodio (ex: tt0760437:1:2 -> tt0760437)
+    if (parts.size >= 3 && parts[parts.lastIndex].toIntOrNull() != null && parts[parts.lastIndex - 1].toIntOrNull() != null) {
+        return parts.dropLast(2).joinToString(":").trim().takeIf { it.isNotEmpty() }
+    }
+    return raw
+}
+
 internal object StreamQuickFilterStore {
+    private const val MAX_TITLE_OVERRIDES = 100
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
     }
-    private val _filters = MutableStateFlow(loadPersisted())
+    private val _state = MutableStateFlow(loadPersisted())
+    val state: StateFlow<StreamQuickFiltersPayload> = _state.asStateFlow()
+
+    private val _filters = MutableStateFlow(_state.value.global)
     val filters: StateFlow<StreamQuickFilters> = _filters.asStateFlow()
 
     fun refreshFromStorage() {
-        _filters.value = loadPersisted()
+        val loaded = loadPersisted()
+        _state.value = loaded
+        _filters.value = loaded.global
     }
 
-    fun toggleQuality(quality: StreamQuickQuality) {
-        update { current ->
+    fun effectiveFilters(titleKey: String?): StreamQuickFilters {
+        val current = _state.value
+        val key = titleKey?.trim()?.takeIf { it.isNotEmpty() } ?: return current.global
+        return current.byTitle[key] ?: current.global
+    }
+
+    fun hasTitleOverride(titleKey: String?): Boolean {
+        val key = titleKey?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return _state.value.byTitle.containsKey(key)
+    }
+
+    fun toggleQuality(quality: StreamQuickQuality, titleKey: String? = null) {
+        updateScope(titleKey) { current ->
             val next = if (quality in current.qualities) current.qualities - quality else current.qualities + quality
             current.copy(qualities = next)
         }
     }
 
-    fun toggleLanguage(language: StreamQuickLanguage) {
-        update { current ->
+    fun toggleLanguage(language: StreamQuickLanguage, titleKey: String? = null) {
+        updateScope(titleKey) { current ->
             val next = if (language in current.languages) current.languages - language else current.languages + language
             current.copy(languages = next)
         }
     }
 
-    fun toggleFileType(fileType: StreamQuickFileType) {
-        update { current ->
+    fun toggleFileType(fileType: StreamQuickFileType, titleKey: String? = null) {
+        updateScope(titleKey) { current ->
             val next = if (fileType in current.fileTypes) current.fileTypes - fileType else current.fileTypes + fileType
             current.copy(fileTypes = next)
         }
     }
 
-    fun toggleMaxSizeGb(gb: Int) {
-        update { current ->
+    fun toggleMaxSizeGb(gb: Int, titleKey: String? = null) {
+        updateScope(titleKey) { current ->
             val next = if (gb in current.maxSizesGb) current.maxSizesGb - gb else current.maxSizesGb + gb
             current.copy(maxSizesGb = next)
         }
     }
 
-    fun clear() {
-        update { StreamQuickFilters() }
+    fun clear(titleKey: String? = null) {
+        val key = titleKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (key == null) {
+            val next = _state.value.copy(global = StreamQuickFilters())
+            commit(next)
+        } else {
+            val map = LinkedHashMap(_state.value.byTitle)
+            if (map.remove(key) != null) {
+                commit(_state.value.copy(byTitle = map))
+            }
+        }
     }
 
-    private fun update(transform: (StreamQuickFilters) -> StreamQuickFilters) {
-        val next = transform(_filters.value)
-        _filters.value = next
+    fun clearEffective(titleKey: String?) {
+        if (hasTitleOverride(titleKey)) {
+            clear(titleKey)
+        } else {
+            clear(null)
+        }
+    }
+
+    private fun updateScope(
+        titleKey: String?,
+        transform: (StreamQuickFilters) -> StreamQuickFilters,
+    ) {
+        val key = titleKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (key == null) {
+            val nextGlobal = transform(_state.value.global)
+            commit(_state.value.copy(global = nextGlobal))
+            return
+        }
+        val currentMap = LinkedHashMap(_state.value.byTitle)
+        val existing = currentMap.remove(key) ?: StreamQuickFilters()
+        val updated = transform(existing)
+        if (updated.isActive) {
+            currentMap[key] = updated
+            while (currentMap.size > MAX_TITLE_OVERRIDES) {
+                val oldestKey = currentMap.keys.firstOrNull() ?: break
+                currentMap.remove(oldestKey)
+            }
+        }
+        commit(_state.value.copy(byTitle = currentMap))
+    }
+
+    private fun commit(next: StreamQuickFiltersPayload) {
+        _state.value = next
+        _filters.value = next.global
         savePersisted(next)
     }
 
-    private fun loadPersisted(): StreamQuickFilters {
+    private fun loadPersisted(): StreamQuickFiltersPayload {
         val raw = runCatching { StreamBadgeSettingsStorage.loadQuickFilters() }.getOrNull()?.trim().orEmpty()
-        if (raw.isEmpty()) return StreamQuickFilters()
-        return runCatching { json.decodeFromString<StreamQuickFilters>(raw) }.getOrDefault(StreamQuickFilters())
+        if (raw.isEmpty()) return StreamQuickFiltersPayload()
+        return runCatching {
+            val obj: JsonObject = json.parseToJsonElement(raw).jsonObject
+            if ("global" in obj || "byTitle" in obj || "version" in obj) {
+                json.decodeFromString<StreamQuickFiltersPayload>(raw)
+            } else {
+                StreamQuickFiltersPayload(global = json.decodeFromString<StreamQuickFilters>(raw))
+            }
+        }.getOrDefault(StreamQuickFiltersPayload())
     }
 
-    private fun savePersisted(value: StreamQuickFilters) {
+    private fun savePersisted(value: StreamQuickFiltersPayload) {
         runCatching {
             StreamBadgeSettingsStorage.saveQuickFilters(json.encodeToString(value))
         }
@@ -301,10 +388,14 @@ internal fun StreamQuickFiltersDialog(
     onToggleMaxSizeGb: (Int) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
+    titleScopeAvailable: Boolean = false,
+    editingTitleScope: Boolean = false,
+    hasTitleOverride: Boolean = false,
+    isSeriesScope: Boolean = false,
+    onEditingTitleScopeChanged: ((Boolean) -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     val accent = tokens.colors.accent
-    val onAccent = tokens.colors.onAccent
     val sizeOptions = listOf(1, 5, 10, 20)
     val activeCount = filters.qualities.size +
         filters.languages.size +
@@ -315,21 +406,34 @@ internal fun StreamQuickFiltersDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF131722),
-            tonalElevation = 8.dp,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+        val cardShape = RoundedCornerShape(24.dp)
+        val glassSurfaceBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color(0xE0141925),
+                Color(0xD40C1018),
+            ),
+        )
+        val glassBorderBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.20f),
+                Color.White.copy(alpha = 0.07f),
+            ),
+        )
+
+        Box(
             modifier = Modifier
                 .padding(horizontal = 24.dp, vertical = 20.dp)
                 .fillMaxWidth()
-                .widthIn(max = 390.dp),
+                .widthIn(max = 408.dp)
+                .clip(cardShape)
+                .background(glassSurfaceBrush)
+                .border(BorderStroke(1.dp, glassBorderBrush), cardShape),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 14.dp, top = 16.dp, bottom = 12.dp),
+                        .padding(start = 22.dp, end = 16.dp, top = 18.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -340,16 +444,17 @@ internal fun StreamQuickFiltersDialog(
                         Text(
                             text = "Filtros",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 17.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            color = Color.White,
+                            color = Color(0xFFF3F2EF),
                         )
                         if (activeCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(accent.copy(alpha = 0.18f))
+                                    .background(accent.copy(alpha = 0.20f))
+                                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 Text(
@@ -358,7 +463,7 @@ internal fun StreamQuickFiltersDialog(
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 11.sp,
                                     ),
-                                    color = accent,
+                                    color = Color(0xFFF8F8F6),
                                 )
                             }
                         }
@@ -367,28 +472,69 @@ internal fun StreamQuickFiltersDialog(
                     Surface(
                         onClick = onDismiss,
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.07f),
-                        modifier = Modifier.size(30.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        modifier = Modifier.size(32.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Fechar",
-                                tint = Color.White.copy(alpha = 0.72f),
+                                tint = Color.White.copy(alpha = 0.78f),
                                 modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                 }
 
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 1.dp)
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .padding(horizontal = 22.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(15.dp),
                 ) {
+                    if (titleScopeAvailable && onEditingTitleScopeChanged != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.05f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.09f), CircleShape)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                QuickFilterScopeSegment(
+                                    label = if (hasTitleOverride) "Só este título •" else "Só este título",
+                                    selected = editingTitleScope,
+                                    onClick = { onEditingTitleScopeChanged(true) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                QuickFilterScopeSegment(
+                                    label = "Padrão global",
+                                    selected = !editingTitleScope,
+                                    onClick = { onEditingTitleScopeChanged(false) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Text(
+                                text = if (editingTitleScope) {
+                                    if (isSeriesScope) {
+                                        "Salvo para todos os episódios desta série (sobrepõe o padrão global)."
+                                    } else {
+                                        "Salvo somente para este título (sobrepõe o padrão global)."
+                                    }
+                                } else {
+                                    "Aplicado a todos os títulos sem filtro próprio."
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = Color.White.copy(alpha = 0.50f),
+                            )
+                        }
+                    }
+
                     QuickFilterGroup(title = "Qualidade") {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -461,36 +607,40 @@ internal fun StreamQuickFiltersDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = 22.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    val clearColor = if (filters.isActive) {
-                        Color.White.copy(alpha = 0.85f)
+                    val clearEnabled = if (editingTitleScope) hasTitleOverride || filters.isActive else filters.isActive
+                    val clearColor = if (clearEnabled) {
+                        Color(0xFFF3F2EF).copy(alpha = 0.88f)
                     } else {
-                        Color.White.copy(alpha = 0.32f)
+                        Color.White.copy(alpha = 0.34f)
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = filters.isActive, onClick = onClear)
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                    Surface(
+                        onClick = onClear,
+                        enabled = clearEnabled,
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = if (clearEnabled) 0.07f else 0.03f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (clearEnabled) 0.12f else 0.06f)),
                     ) {
                         Text(
-                            text = "Limpar",
+                            text = if (editingTitleScope && hasTitleOverride) "Usar padrão global" else "Limpar",
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 13.sp,
                             ),
                             color = clearColor,
                             maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
 
                     Surface(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
-                        color = accent,
+                        shape = CircleShape,
+                        color = accent.copy(alpha = 0.24f),
+                        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.68f)),
                     ) {
                         Text(
                             text = "Aplicar",
@@ -498,9 +648,9 @@ internal fun StreamQuickFiltersDialog(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp,
                             ),
-                            color = onAccent,
+                            color = Color(0xFFF8F8F6),
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         )
                     }
                 }
@@ -516,15 +666,57 @@ private fun QuickFilterGroup(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = title,
+            text = title.uppercase(),
             style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp,
-                letterSpacing = 0.2.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                letterSpacing = 0.8.sp,
             ),
-            color = Color.White.copy(alpha = 0.56f),
+            color = Color(0xFFF3F2EF).copy(alpha = 0.48f),
         )
         content()
+    }
+}
+
+@Composable
+private fun QuickFilterScopeSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = MaterialTheme.nuvio
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) tokens.colors.accent.copy(alpha = 0.24f) else Color.Transparent,
+        animationSpec = tween(150),
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) tokens.colors.accent.copy(alpha = 0.68f) else Color.Transparent,
+        animationSpec = tween(150),
+    )
+    val contentColor = if (selected) Color(0xFFF8F8F6) else Color.White.copy(alpha = 0.64f)
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(34.dp),
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 12.5.sp,
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -536,23 +728,23 @@ private fun QuickFilterPill(
 ) {
     val tokens = MaterialTheme.nuvio
     val containerColor by animateColorAsState(
-        targetValue = if (selected) tokens.colors.accent else Color.White.copy(alpha = 0.06f),
-        animationSpec = tween(140),
+        targetValue = if (selected) tokens.colors.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f),
+        animationSpec = tween(150),
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) tokens.colors.accent else Color.White.copy(alpha = 0.11f),
-        animationSpec = tween(140),
+        targetValue = if (selected) tokens.colors.accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.12f),
+        animationSpec = tween(150),
     )
-    val contentColor = if (selected) tokens.colors.onAccent else Color.White.copy(alpha = 0.88f)
+    val contentColor = if (selected) Color(0xFFF8F8F6) else Color(0xFFD7D7D5)
     Surface(
         onClick = onClick,
-        modifier = Modifier.height(33.dp),
-        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.height(34.dp),
+        shape = CircleShape,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(if (selected) 1.25.dp else 1.dp, borderColor),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 15.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

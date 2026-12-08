@@ -158,8 +158,20 @@ fun StreamsScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
-    val quickFilters by StreamQuickFilterStore.filters.collectAsStateWithLifecycle()
+    val quickFiltersState by StreamQuickFilterStore.state.collectAsStateWithLifecycle()
+    val titleFilterKey = remember(parentMetaId, videoId) {
+        normalizeTitleFilterKey(parentMetaId, videoId)
+    }
+    val hasTitleQuickFilter = titleFilterKey != null && quickFiltersState.byTitle.containsKey(titleFilterKey)
+    val quickFilters = remember(quickFiltersState, titleFilterKey) {
+        if (titleFilterKey != null) {
+            quickFiltersState.byTitle[titleFilterKey] ?: quickFiltersState.global
+        } else {
+            quickFiltersState.global
+        }
+    }
     var showQuickFiltersDialog by remember { mutableStateOf(false) }
+    var editingTitleFilterScope by remember(titleFilterKey) { mutableStateOf(hasTitleQuickFilter) }
     val isLiveContent = remember(type, videoId) {
         type.equals("tv", ignoreCase = true) ||
             type.equals("channel", ignoreCase = true) ||
@@ -411,8 +423,13 @@ fun StreamsScreen(
                 onRefresh = reloadStreams,
                 quickFiltersActive = quickFiltersActive,
                 hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
-                onOpenQuickFilters = if (!isLiveContent) { { showQuickFiltersDialog = true } } else null,
-                onClearQuickFilters = { StreamQuickFilterStore.clear() },
+                onOpenQuickFilters = if (!isLiveContent) {
+                    {
+                        editingTitleFilterScope = hasTitleQuickFilter
+                        showQuickFiltersDialog = true
+                    }
+                } else null,
+                onClearQuickFilters = { StreamQuickFilterStore.clearEffective(titleFilterKey) },
                 onStreamDownload = if (AppFeaturePolicy.downloadsEnabled) triggerStreamDownload else null,
                 downloadItemForStream = downloadItemForStream,
                 resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -445,8 +462,13 @@ fun StreamsScreen(
                 onRefresh = reloadStreams,
                 quickFiltersActive = quickFiltersActive,
                 hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
-                onOpenQuickFilters = if (!isLiveContent) { { showQuickFiltersDialog = true } } else null,
-                onClearQuickFilters = { StreamQuickFilterStore.clear() },
+                onOpenQuickFilters = if (!isLiveContent) {
+                    {
+                        editingTitleFilterScope = hasTitleQuickFilter
+                        showQuickFiltersDialog = true
+                    }
+                } else null,
+                onClearQuickFilters = { StreamQuickFilterStore.clearEffective(titleFilterKey) },
                 onStreamDownload = if (AppFeaturePolicy.downloadsEnabled) triggerStreamDownload else null,
                 downloadItemForStream = downloadItemForStream,
                 resolvingDownloadStreamKey = resolvingDownloadStreamKey,
@@ -534,14 +556,25 @@ fun StreamsScreen(
         )
 
         if (showQuickFiltersDialog && !isLiveContent) {
+            val activeDialogTitleKey = if (editingTitleFilterScope) titleFilterKey else null
+            val dialogFilters = if (editingTitleFilterScope && titleFilterKey != null) {
+                quickFiltersState.byTitle[titleFilterKey] ?: StreamQuickFilters()
+            } else {
+                quickFiltersState.global
+            }
             StreamQuickFiltersDialog(
-                filters = quickFilters,
-                onToggleQuality = StreamQuickFilterStore::toggleQuality,
-                onToggleLanguage = StreamQuickFilterStore::toggleLanguage,
-                onToggleFileType = StreamQuickFilterStore::toggleFileType,
-                onToggleMaxSizeGb = StreamQuickFilterStore::toggleMaxSizeGb,
-                onClear = StreamQuickFilterStore::clear,
+                filters = dialogFilters,
+                onToggleQuality = { StreamQuickFilterStore.toggleQuality(it, activeDialogTitleKey) },
+                onToggleLanguage = { StreamQuickFilterStore.toggleLanguage(it, activeDialogTitleKey) },
+                onToggleFileType = { StreamQuickFilterStore.toggleFileType(it, activeDialogTitleKey) },
+                onToggleMaxSizeGb = { StreamQuickFilterStore.toggleMaxSizeGb(it, activeDialogTitleKey) },
+                onClear = { StreamQuickFilterStore.clear(activeDialogTitleKey) },
                 onDismiss = { showQuickFiltersDialog = false },
+                titleScopeAvailable = titleFilterKey != null,
+                editingTitleScope = editingTitleFilterScope,
+                hasTitleOverride = hasTitleQuickFilter,
+                isSeriesScope = isEpisode || parentMetaType.equals("series", ignoreCase = true),
+                onEditingTitleScopeChanged = { editingTitleFilterScope = it },
             )
         }
     }

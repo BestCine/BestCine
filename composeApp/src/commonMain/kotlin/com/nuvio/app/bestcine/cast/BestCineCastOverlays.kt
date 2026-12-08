@@ -31,9 +31,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -150,7 +152,7 @@ fun BestCineCastPlayerLockOverlay(
                     .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(if (compact) 14.dp else 20.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (castState.isConnecting) {
+                if (castState.isConnecting || castState.isLoadingNextEpisode) {
                     NuvioLoadingIndicator(size = if (compact) 22.dp else 28.dp, color = Color.White)
                 } else {
                     Icon(
@@ -167,10 +169,11 @@ fun BestCineCastPlayerLockOverlay(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = if (castState.isConnecting) {
-                        castState.statusMessage ?: "Conectando à TV..."
-                    } else {
-                        "Transmitindo para $deviceName"
+                    text = when {
+                        castState.isConnecting || castState.isLoadingNextEpisode ->
+                            castState.statusMessage ?: "Conectando à TV..."
+                        else ->
+                            "Transmitindo para $deviceName"
                     },
                     style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     color = Color.White,
@@ -187,6 +190,17 @@ fun BestCineCastPlayerLockOverlay(
                         color = Color(0xFF93C5FD),
                         textAlign = TextAlign.Center,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (!compact && !castState.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = castState.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFCA5A5),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -283,6 +297,93 @@ fun BestCineCastPlayerLockOverlay(
                         }
                     }
                 }
+
+                val nextEp = castState.nextEpisode
+                if (!compact && nextEp != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { BestCineCastController.playNextEpisodeOnTv(triggeredAutomatically = false) },
+                            enabled = !castState.isLoadingNextEpisode,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.height(36.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                BestCineBranding.PrimaryBlueBright.copy(alpha = 0.55f),
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BestCineBranding.PrimaryBlue.copy(alpha = 0.20f),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            if (castState.isLoadingNextEpisode) {
+                                NuvioLoadingIndicator(size = 15.dp, color = Color.White)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (castState.isLoadingNextEpisode) {
+                                    "Carregando ${nextEp.displayLabel}..."
+                                } else {
+                                    "Próximo (${nextEp.displayLabel})"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+
+                        val autoActive = castState.autoPlayNextEpisode
+                        Surface(
+                            onClick = { BestCineCastController.toggleAutoPlayNextEpisode() },
+                            shape = CircleShape,
+                            color = if (autoActive) {
+                                BestCineBranding.PrimaryBlue.copy(alpha = 0.32f)
+                            } else {
+                                Color.White.copy(alpha = 0.07f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (autoActive) {
+                                    BestCineBranding.PrimaryBlueBright.copy(alpha = 0.70f)
+                                } else {
+                                    Color.White.copy(alpha = 0.16f)
+                                },
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Autorenew,
+                                    contentDescription = null,
+                                    tint = if (autoActive) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = if (autoActive) "Auto: ON" else "Auto: OFF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (autoActive) Color.White else Color(0xFFCBD5E1),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -365,9 +466,12 @@ fun BoxScope.BestCineGlobalCastMiniBar() {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val miniSubtitle = castState.statusMessage
+                        ?.takeIf { castState.isLoadingNextEpisode && it.isNotBlank() }
+                        ?: castState.activeMedia?.title?.takeIf { it.isNotBlank() }
+                        ?: "Toque para abrir os controles"
                     Text(
-                        text = castState.activeMedia?.title?.takeIf { it.isNotBlank() }
-                            ?: "Toque para abrir os controles",
+                        text = miniSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF93C5FD),
                         maxLines = 1,

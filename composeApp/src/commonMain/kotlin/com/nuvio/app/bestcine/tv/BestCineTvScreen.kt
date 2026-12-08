@@ -277,15 +277,31 @@ internal fun BestCineTvScreen(
     }
 
     // Pesquisa da esquerda ("Buscar grupo ou canal..."): encontra tanto grupos quanto canais!
+    val availableMatches = remember(uiState.matchesState.matches, uiState.channels) {
+        if (uiState.channels.isEmpty()) {
+            uiState.matchesState.matches
+        } else {
+            uiState.matchesState.matches.filter { match ->
+                BestCineTvMatchesParser.hasAvailableChannelForMatch(uiState.channels, match)
+            }
+        }
+    }
+
     val filteredCategories = remember(
         uiState.categories,
         uiState.channels,
         uiState.categorySearchQuery,
-        uiState.matchesState.matches,
+        availableMatches,
     ) {
         val q = uiState.categorySearchQuery.trim()
         if (q.isEmpty()) {
-            uiState.categories
+            uiState.categories.map { category ->
+                if (category.name == BESTCINE_TV_MATCHES_CATEGORY) {
+                    category.copy(count = availableMatches.size)
+                } else {
+                    category
+                }
+            }
         } else {
             val matchingChannels = uiState.channels.filter { ch ->
                 ch.name.contains(q, ignoreCase = true) ||
@@ -293,7 +309,7 @@ internal fun BestCineTvScreen(
                     ch.epgSummary.contains(q, ignoreCase = true)
             }
             val matchingCountsByGroup = matchingChannels.groupingBy { it.group.lowercase() }.eachCount()
-            val matchingMatchesCount = uiState.matchesState.matches.count { m ->
+            val matchingMatchesCount = availableMatches.count { m ->
                 matchMatchesSearchQuery(m, q)
             }
 
@@ -313,7 +329,8 @@ internal fun BestCineTvScreen(
                     }
                 } else if (category.name == BESTCINE_TV_MATCHES_CATEGORY) {
                     when {
-                        category.name.contains(q, ignoreCase = true) || "futebol".contains(q, ignoreCase = true) -> category
+                        category.name.contains(q, ignoreCase = true) || "futebol".contains(q, ignoreCase = true) ->
+                            category.copy(count = availableMatches.size)
                         matchingMatchesCount > 0 -> category.copy(count = matchingMatchesCount)
                         else -> null
                     }
@@ -332,16 +349,16 @@ internal fun BestCineTvScreen(
 
     val isMatchesCategory = uiState.selectedCategory == BESTCINE_TV_MATCHES_CATEGORY
     val filteredMatches = remember(
-        uiState.matchesState.matches,
+        availableMatches,
         uiState.matchesState.selectedSportCategory,
         uiState.searchQuery,
         uiState.categorySearchQuery,
     ) {
         val selectedSport = uiState.matchesState.selectedSportCategory
         val bySport = if (selectedSport == null) {
-            uiState.matchesState.matches
+            availableMatches
         } else {
-            uiState.matchesState.matches.filter { it.sportCategory == selectedSport }
+            availableMatches.filter { it.sportCategory == selectedSport }
         }
         val q = uiState.searchQuery.trim().ifEmpty {
             val leftQ = uiState.categorySearchQuery.trim()
@@ -788,6 +805,7 @@ internal fun BestCineTvScreen(
                 isMatchesCategory -> {
                     BestCineTvMatchesPanel(
                         matches = filteredMatches,
+                        availableMatches = availableMatches,
                         matchesState = uiState.matchesState,
                         channels = uiState.channels,
                         openingChannelId = uiState.openingChannelId,
@@ -3299,6 +3317,7 @@ private fun matchMatchesSearchQuery(match: BestCineSportsMatch, query: String): 
 @Composable
 private fun BestCineTvMatchesPanel(
     matches: List<BestCineSportsMatch>,
+    availableMatches: List<BestCineSportsMatch>,
     matchesState: BestCineMatchesState,
     channels: List<BestCineTvChannel>,
     openingChannelId: String?,
@@ -3311,9 +3330,9 @@ private fun BestCineTvMatchesPanel(
 ) {
     val tokens = MaterialTheme.nuvio
     var openMatchId by remember { mutableStateOf<String?>(null) }
-    val sportCounts = remember(matchesState.matches) {
+    val sportCounts = remember(availableMatches) {
         BestCineSportCategory.entries.map { category ->
-            category to matchesState.matches.count { it.sportCategory == category }
+            category to availableMatches.count { it.sportCategory == category }
         }
     }
 
@@ -3373,7 +3392,7 @@ private fun BestCineTvMatchesPanel(
                         item(key = "sport_all") {
                             val selected = matchesState.selectedSportCategory == null
                             BestCineSportFilterChip(
-                                label = "Todos (${matchesState.matches.size})",
+                                label = "Todos (${availableMatches.size})",
                                 selected = selected,
                                 onClick = { onSelectSportCategory(null) },
                             )
@@ -3396,8 +3415,8 @@ private fun BestCineTvMatchesPanel(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = when {
-                                matchesState.matches.isEmpty() -> "Nenhum jogo encontrado para hoje."
-                                selectedSport != null -> "Nenhum evento de ${selectedSport.label} encontrado para hoje."
+                                availableMatches.isEmpty() -> "Nenhum jogo com transmissão disponível nos seus canais agora."
+                                selectedSport != null -> "Nenhum evento de ${selectedSport.label} com transmissão disponível nos seus canais."
                                 else -> "Nenhum evento encontrado para esse filtro."
                             },
                             style = MaterialTheme.typography.bodyLarge,
@@ -3505,8 +3524,8 @@ private fun BestCineTvMatchCard(
         else -> Color.White.copy(alpha = 0.08f)
     }
 
-    val epgMatchedChannels = remember(isExpanded, match.id, channels) {
-        if (isExpanded) BestCineTvMatchesParser.findEpgChannelsForMatch(channels, match) else emptyList()
+    val epgMatchedHits = remember(isExpanded, match.id, channels) {
+        if (isExpanded) BestCineTvMatchesParser.findEpgChannelHitsForMatch(channels, match) else emptyList()
     }
 
     Surface(
@@ -3583,20 +3602,28 @@ private fun BestCineTvMatchCard(
                 )
             }
 
-            // Área expandida ("Onde passa" via EPG + "PASSA NA TV EM")
+            // Área expandida ("Confirmado no EPG" + "PASSA NA TV EM")
             if (isExpanded) {
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
-                if (epgMatchedChannels.isNotEmpty()) {
+                if (epgMatchedHits.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        epgMatchedChannels.forEach { channel ->
+                        Text(
+                            text = "✓ CONFIRMADO NO EPG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF5EEAD4),
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        )
+                        epgMatchedHits.forEach { hit ->
+                            val channel = hit.channel
                             val isOpening = openingChannelId == channel.id
                             Surface(
                                 onClick = { onSelectChannel(channel) },
                                 enabled = openingChannelId == null,
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color.White.copy(alpha = 0.05f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                                color = Color(0xFF0F3540).copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, Color(0xFF2DD4BF).copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -3625,16 +3652,17 @@ private fun BestCineTvMatchCard(
                                         Text(
                                             text = channel.name,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = tokens.colors.textPrimary,
+                                            color = Color(0xFF99F6E4),
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (channel.epgFirstLine.isNotEmpty()) {
+                                        val programHint = hit.matchedProgramLine.ifBlank { channel.epgFirstLine }
+                                        if (programHint.isNotEmpty()) {
                                             Text(
-                                                text = channel.epgFirstLine,
+                                                text = programHint,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = tokens.colors.textMuted,
+                                                color = tokens.colors.textSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -3656,10 +3684,20 @@ private fun BestCineTvMatchCard(
                     }
                 }
 
-                if (match.broadcasts.isNotEmpty()) {
+                val epgConfirmedIds = remember(epgMatchedHits) {
+                    epgMatchedHits.mapTo(hashSetOf()) { it.channel.id }
+                }
+                val remainingBroadcasts = remember(match.broadcasts, channels, epgConfirmedIds) {
+                    match.broadcasts.filter { broadcastName ->
+                        val ch = BestCineTvMatchesParser.findMatchingChannel(channels, broadcastName)
+                        ch == null || ch.id !in epgConfirmedIds
+                    }
+                }
+
+                if (remainingBroadcasts.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "PASSA NA TV EM",
+                            text = if (epgMatchedHits.isNotEmpty()) "OUTROS CANAIS DIVULGADOS" else "PASSA NA TV EM",
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.colors.textMuted,
                             fontWeight = FontWeight.Bold,
@@ -3669,17 +3707,26 @@ private fun BestCineTvMatchCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            match.broadcasts.forEach { broadcastName ->
+                            remainingBroadcasts.forEach { broadcastName ->
                                 val matchedChannel = BestCineTvMatchesParser.findMatchingChannel(channels, broadcastName)
-                                val pillBg = if (matchedChannel != null) {
-                                    Color(0xFF0F3540)
-                                } else {
-                                    Color.White.copy(alpha = 0.06f)
+                                val audit = BestCineTvMatchesParser.auditBroadcastChannelAgainstEpg(matchedChannel, match)
+                                val pillBg = when {
+                                    audit.isConflictingNow -> Color(0xFF3A2A14).copy(alpha = 0.72f)
+                                    matchedChannel != null -> Color(0xFF0F3540)
+                                    else -> Color.White.copy(alpha = 0.06f)
                                 }
-                                val pillBorder = if (matchedChannel != null) {
-                                    Color(0xFF2DD4BF).copy(alpha = 0.55f)
+                                val pillBorder = when {
+                                    audit.isConflictingNow -> Color(0xFFF59E0B).copy(alpha = 0.55f)
+                                    matchedChannel != null -> Color(0xFF2DD4BF).copy(alpha = 0.55f)
+                                    else -> Color.White.copy(alpha = 0.12f)
+                                }
+                                val pillLabel = if (audit.isConflictingNow && !audit.currentProgramTitle.isNullOrBlank()) {
+                                    val shortProg = audit.currentProgramTitle.let {
+                                        if (it.length > 26) it.take(25).trimEnd() + "…" else it
+                                    }
+                                    "$broadcastName · EPG: $shortProg"
                                 } else {
-                                    Color.White.copy(alpha = 0.12f)
+                                    broadcastName
                                 }
                                 Surface(
                                     onClick = {
@@ -3702,23 +3749,33 @@ private fun BestCineTvMatchCard(
                                         Icon(
                                             imageVector = if (matchedChannel != null) Icons.Rounded.PlayArrow else Icons.Rounded.Search,
                                             contentDescription = null,
-                                            tint = if (matchedChannel != null) Color(0xFF5EEAD4) else tokens.colors.textSecondary,
+                                            tint = when {
+                                                audit.isConflictingNow -> Color(0xFFFBBF24)
+                                                matchedChannel != null -> Color(0xFF5EEAD4)
+                                                else -> tokens.colors.textSecondary
+                                            },
                                             modifier = Modifier.size(14.dp),
                                         )
                                         Text(
-                                            text = broadcastName,
+                                            text = pillLabel,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (matchedChannel != null) Color(0xFF99F6E4) else tokens.colors.textPrimary,
+                                            color = when {
+                                                audit.isConflictingNow -> Color(0xFFFDE68A)
+                                                matchedChannel != null -> Color(0xFF99F6E4)
+                                                else -> tokens.colors.textPrimary
+                                            },
                                             fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                } else if (epgMatchedChannels.isEmpty()) {
+                } else if (epgMatchedHits.isEmpty()) {
                     Text(
-                        text = "O canal deste jogo ainda não foi divulgado.",
+                        text = "Transmissão no Brasil não confirmada na grade dos canais.",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.colors.textMuted,
                     )

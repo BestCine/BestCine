@@ -3,6 +3,15 @@ package com.nuvio.app.bestcine.cast
 import co.touchlab.kermit.Logger
 import com.nuvio.app.bestcine.bestCineCurrentTimeMillis
 import com.nuvio.app.core.network.createApiHttpClient
+import com.nuvio.app.features.debrid.DirectDebridPlayableResult
+import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
+import com.nuvio.app.features.p2p.P2pStreamRequest
+import com.nuvio.app.features.p2p.P2pStreamingEngine
+import com.nuvio.app.features.player.PlayerPlaybackSnapshot
+import com.nuvio.app.features.player.PlayerStreamsRepository
+import com.nuvio.app.features.player.sanitizePlaybackHeaders
+import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -11,6 +20,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,9 +28,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,6 +52,12 @@ object BestCineCastController {
 
     private val _state = MutableStateFlow(BestCineCastState())
     val state: StateFlow<BestCineCastState> = _state.asStateFlow()
+
+    private val _episodeSwitchedEvents = MutableSharedFlow<BestCineCastEpisodeSwitchedEvent>(extraBufferCapacity = 4)
+    val episodeSwitchedEvents: SharedFlow<BestCineCastEpisodeSwitchedEvent> = _episodeSwitchedEvents.asSharedFlow()
+
+    private val _nextEpisodeFallbackEvents = MutableSharedFlow<BestCineCastNextEpisodeFallbackEvent>(extraBufferCapacity = 4)
+    val nextEpisodeFallbackEvents: SharedFlow<BestCineCastNextEpisodeFallbackEvent> = _nextEpisodeFallbackEvents.asSharedFlow()
 
     private var activePlayerOverlayCount = 0
     private val _isPlayerCastOverlayVisible = MutableStateFlow(false)
@@ -69,9 +89,24 @@ object BestCineCastController {
 
     private var scanJob: Job? = null
     private var positionPollJob: Job? = null
+    private var nextEpisodeJob: Job? = null
     private var lastKnownPositionSec: Int = 0
     private var lastSeekTimestampMs: Long = 0L
     private val rememberedLocations = linkedSetOf<String>()
+
+    fun isCastingP2p(): Boolean {
+        val s = _state.value
+        return (s.isCasting || s.isConnecting || s.isLoadingNextEpisode) &&
+            (s.activeMedia?.isP2pSource == true || s.activeMedia?.seriesContext?.wasP2p == true)
+    }
+
+    fun toggleAutoPlayNextEpisode() {
+        _state.update { it.copy(autoPlayNextEpisode = !it.autoPlayNextEpisode) }
+    }
+
+    fun setAutoPlayNextEpisode(enabled: Boolean) {
+        _state.update { it.copy(autoPlayNextEpisode = enabled) }
+    }
 
     private data class TvPositionInfo(
         val positionSec: Int,
@@ -224,16 +259,27 @@ object BestCineCastController {
         }
 
     fun castMedia(device: BestCineCastDevice, media: BestCineCastMedia) {
+        nextEpisodeJob?.cancel()
+        nextEpisodeJob = null
         scope.launch {
-            _state.update {
-                it.copy(
-                    isConnecting = true,
-                    errorMessage = null,
-                    statusMessage = "Conectando a ${device.friendlyName}...",
-                )
-            }
+            castMediaInternal(device, media)
+        }
+    }
 
-            runCatching {
+    private suspend fun castMediaInternal(
+        device: BestCineCastDevice,
+        media: BestCineCastMedia,
+    ): Boolean {
+        _state.update {
+            it.copy(
+                isConnecting = true,
+                isLoadingNextEpisode = false,
+                errorMessage = null,
+                statusMessage = "Conectando a ${device.friendlyName}...",
+            )
+        }
+
+        return runCatching {
                 val dlnaMimeType = inferDlnaMimeType(media.url, media.contentType, media.isLive)
                 val isHlsOrLive = media.isLive ||
                     media.url.substringBefore('?').lowercase().endsWith(".m3u8") ||
@@ -418,6 +464,7 @@ object BestCineCastController {
                         activeDevice = device,
                         activeMedia = media,
                         isConnecting = false,
+                        isLoadingNextEpisode = false,
                         isPlayingOnTv = true,
                         volumePercent = currentVol,
                         positionSec = resolvedPositionSec,
@@ -427,12 +474,13 @@ object BestCineCastController {
                     )
                 }
                 if (!media.isLive) {
-                    startPositionPolling(device, initialDurationSec)
+                    startPositionPolling(device, media, resolvedDurationSec)
                 } else {
                     positionPollJob?.cancel()
                     positionPollJob = null
                 }
-            }.onFailure { error ->
+                true
+            }.getOrElse { error ->
                 log.w(error) { "Erro ao transmitir para ${device.friendlyName}" }
                 positionPollJob?.cancel()
                 positionPollJob = null
@@ -440,6 +488,7 @@ object BestCineCastController {
                 _state.update {
                     it.copy(
                         isConnecting = false,
+                        isLoadingNextEpisode = false,
                         activeDevice = null,
                         activeMedia = null,
                         isPlayingOnTv = false,
@@ -449,8 +498,8 @@ object BestCineCastController {
                         errorMessage = error.message ?: "Não foi possível iniciar a transmissão na TV.",
                     )
                 }
+                false
             }
-        }
     }
 
     private suspend fun trySetAvTransportUri(
@@ -567,31 +616,378 @@ object BestCineCastController {
         }
     }
 
-    private fun startPositionPolling(device: BestCineCastDevice, fallbackDurationSec: Int) {
+    private fun startPositionPolling(
+        device: BestCineCastDevice,
+        media: BestCineCastMedia,
+        fallbackDurationSec: Int,
+    ) {
         positionPollJob?.cancel()
         positionPollJob = scope.launch {
+            val detector = BestCineCastCompletionDetector(initialDurationSec = fallbackDurationSec)
+            var preloadedNextVideoId: String? = null
             while (true) {
                 delay(1500L)
                 val cur = _state.value
-                if (cur.activeDevice?.id != device.id || cur.activeMedia?.isLive == true) break
+                if (cur.activeDevice?.id != device.id ||
+                    cur.activeMedia?.url != media.url ||
+                    cur.activeMedia.isLive
+                ) {
+                    break
+                }
                 val info = fetchPositionInfo(device.avTransportControlUrl) ?: continue
-                // Evita "pulo pra trás" durante ~2s logo após o usuário soltar o slider
-                if (bestCineCurrentTimeMillis() - lastSeekTimestampMs < 2000L) continue
+                val sinceSeekMs = bestCineCurrentTimeMillis() - lastSeekTimestampMs
                 val bestDuration = when {
                     info.durationSec > 0 -> info.durationSec
                     cur.durationSec > 0 -> cur.durationSec
                     else -> fallbackDurationSec
                 }
                 val clampedPos = if (bestDuration > 0) info.positionSec.coerceIn(0, bestDuration) else info.positionSec.coerceAtLeast(0)
-                lastKnownPositionSec = clampedPos
-                _state.update {
-                    if (it.activeDevice?.id != device.id) it
-                    else it.copy(
-                        positionSec = clampedPos,
+
+                // Evita "pulo pra trás" durante ~2s logo após o usuário soltar o slider
+                if (sinceSeekMs >= 2000L) {
+                    lastKnownPositionSec = clampedPos
+                    _state.update {
+                        if (it.activeDevice?.id != device.id || it.activeMedia?.url != media.url) it
+                        else it.copy(
+                            positionSec = clampedPos,
+                            durationSec = bestDuration,
+                        )
+                    }
+                }
+
+                val seriesCtx = media.seriesContext
+                val nextEp = seriesCtx?.nextEpisode
+                if (seriesCtx != null && nextEp != null && cur.autoPlayNextEpisode && !cur.isLoadingNextEpisode) {
+                    // Pré-carrega streams do próximo episódio ~25s antes do fim para troca rápida
+                    val remainingSec = if (bestDuration > 0) bestDuration - clampedPos else Int.MAX_VALUE
+                    if (bestDuration >= BestCineCastCompletionDetector.MIN_VALID_DURATION_SEC &&
+                        remainingSec in 1..25 &&
+                        preloadedNextVideoId != nextEp.videoId
+                    ) {
+                        preloadedNextVideoId = nextEp.videoId
+                        runCatching {
+                            PlayerStreamsRepository.loadEpisodeStreams(
+                                type = seriesCtx.contentType ?: seriesCtx.parentMetaType,
+                                videoId = nextEp.videoId,
+                                season = nextEp.season,
+                                episode = nextEp.episode,
+                            )
+                        }
+                    }
+
+                    val transportState = if (detector.shouldQueryTransportState(info.positionSec, bestDuration)) {
+                        fetchTransportState(device.avTransportControlUrl)
+                    } else {
+                        null
+                    }
+
+                    val episodeFinished = detector.onPoll(
+                        positionSec = info.positionSec,
                         durationSec = bestDuration,
+                        transportState = transportState,
+                        isPlayingFlag = cur.isPlayingOnTv,
+                        withinSeekGracePeriod = sinceSeekMs < 3000L,
                     )
+                    if (episodeFinished) {
+                        log.i { "DLNA fim de episódio detectado (auto próximo) -> avançando para ${nextEp.displayLabel}" }
+                        playNextEpisodeOnTv(triggeredAutomatically = true)
+                        break
+                    }
                 }
             }
+        }
+    }
+
+    fun playNextEpisodeOnTv(triggeredAutomatically: Boolean = false) {
+        val cur = _state.value
+        if (cur.isLoadingNextEpisode || cur.isConnecting) return
+        val device = cur.activeDevice ?: return
+        val media = cur.activeMedia ?: return
+        val seriesCtx = media.seriesContext ?: return
+        val nextEp = seriesCtx.nextEpisode ?: return
+
+        nextEpisodeJob?.cancel()
+        nextEpisodeJob = scope.launch {
+            // Salva progresso do episódio atual antes de trocar
+            recordCastProgress(
+                media = media,
+                positionSec = cur.positionSec,
+                durationSec = cur.durationSec,
+                markCompleted = triggeredAutomatically ||
+                    (cur.durationSec >= BestCineCastCompletionDetector.MIN_VALID_DURATION_SEC &&
+                        cur.positionSec >= (cur.durationSec * 0.90).toInt()),
+            )
+
+            _state.update {
+                it.copy(
+                    isLoadingNextEpisode = true,
+                    errorMessage = null,
+                    statusMessage = "Buscando mesma fonte para ${nextEp.displayLabel}...",
+                )
+            }
+
+            val streamTypeQuery = seriesCtx.contentType ?: seriesCtx.parentMetaType
+            PlayerStreamsRepository.loadEpisodeStreams(
+                type = streamTypeQuery,
+                videoId = nextEp.videoId,
+                season = nextEp.season,
+                episode = nextEp.episode,
+            )
+
+            val matchResult = awaitSameSourceStream(seriesCtx)
+            if (matchResult == null) {
+                handleNextEpisodeNotFound(
+                    device = device,
+                    seriesCtx = seriesCtx,
+                    nextEp = nextEp,
+                    triggeredAutomatically = triggeredAutomatically,
+                    reason = "Nenhuma fonte compatível disponível em ${nextEp.displayLabel}.",
+                )
+                return@launch
+            }
+
+            if (matchResult.isFallback) {
+                val resInfo = matchResult.matchedResolutionLabel?.let { " ($it)" }.orEmpty()
+                log.i { "DLNA ${nextEp.displayLabel}: usando fallback ${matchResult.kind}$resInfo -> ${matchResult.stream.streamLabel}" }
+                _state.update {
+                    it.copy(statusMessage = "Carregando ${nextEp.displayLabel} em outra fonte$resInfo...")
+                }
+            }
+
+            // Resolve Debrid caso o stream do próximo episódio exija resolução direta
+            var candidate = matchResult.stream
+            if (candidate.needsLocalDebridResolve || candidate.isDirectDebridStream) {
+                _state.update {
+                    it.copy(statusMessage = "Resolvendo link para ${nextEp.displayLabel}...")
+                }
+                when (
+                    val debridRes = DirectDebridPlaybackResolver.resolveToPlayableStream(
+                        stream = candidate,
+                        season = nextEp.season,
+                        episode = nextEp.episode,
+                    )
+                ) {
+                    is DirectDebridPlayableResult.Success -> {
+                        candidate = debridRes.stream
+                    }
+                    else -> {
+                        if (candidate.p2pInfoHash == null) {
+                            handleNextEpisodeNotFound(
+                                device = device,
+                                seriesCtx = seriesCtx,
+                                nextEp = nextEp,
+                                triggeredAutomatically = triggeredAutomatically,
+                                reason = "Não foi possível resolver a mesma fonte em ${nextEp.displayLabel}.",
+                            )
+                            return@launch
+                        }
+                    }
+                }
+            }
+
+            val directUrl = candidate.playableDirectUrl
+            val p2pHash = candidate.p2pInfoHash
+            val resolvedUrl: String
+            val isNextP2p: Boolean
+
+            if (directUrl != null) {
+                if (media.isP2pSource) {
+                    runCatching { P2pStreamingEngine.stopStream() }
+                }
+                resolvedUrl = directUrl
+                isNextP2p = false
+            } else if (p2pHash != null) {
+                _state.update {
+                    it.copy(statusMessage = "Preparando P2P para ${nextEp.displayLabel}...")
+                }
+                val localP2pUrl = withTimeoutOrNull(30_000L) {
+                    runCatching {
+                        P2pStreamingEngine.startStream(
+                            P2pStreamRequest(
+                                infoHash = p2pHash,
+                                fileIdx = candidate.p2pFileIdx,
+                                filename = candidate.behaviorHints.filename,
+                                trackers = candidate.p2pTrackers,
+                            ),
+                        )
+                    }.getOrNull()
+                }
+                if (localP2pUrl.isNullOrBlank()) {
+                    handleNextEpisodeNotFound(
+                        device = device,
+                        seriesCtx = seriesCtx,
+                        nextEp = nextEp,
+                        triggeredAutomatically = triggeredAutomatically,
+                        reason = "O torrent P2P de ${nextEp.displayLabel} não respondeu a tempo.",
+                    )
+                    return@launch
+                }
+                resolvedUrl = localP2pUrl
+                isNextP2p = true
+            } else {
+                handleNextEpisodeNotFound(
+                    device = device,
+                    seriesCtx = seriesCtx,
+                    nextEp = nextEp,
+                    triggeredAutomatically = triggeredAutomatically,
+                    reason = "A mesma fonte não é compatível com DLNA em ${nextEp.displayLabel}.",
+                )
+                return@launch
+            }
+
+            val nextTitle = buildString {
+                append(seriesCtx.seriesTitle)
+                append(" • S${nextEp.season}E${nextEp.episode}")
+                if (nextEp.title.isNotBlank()) {
+                    append(" - ${nextEp.title}")
+                }
+            }
+            val nextHeaders = if (isNextP2p) {
+                emptyMap()
+            } else {
+                sanitizePlaybackHeaders(candidate.behaviorHints.proxyHeaders?.request)
+            }
+            val updatedSessionTemplate = seriesCtx.playbackSessionTemplate?.copy(
+                videoId = nextEp.videoId,
+                seasonNumber = nextEp.season,
+                episodeNumber = nextEp.episode,
+                episodeTitle = nextEp.title,
+                episodeThumbnail = nextEp.thumbnail,
+                providerName = candidate.addonName.ifBlank { seriesCtx.providerName.orEmpty() },
+                providerAddonId = candidate.addonId.ifBlank { seriesCtx.providerAddonId.orEmpty() },
+                lastStreamTitle = candidate.streamLabel,
+                lastStreamSubtitle = candidate.streamSubtitle,
+                pauseDescription = nextEp.overview,
+                lastSourceUrl = resolvedUrl,
+            )
+            // Se usou fallback (outra fonte ou resolução menor), preserva a preferência
+            // original (bingeGroup / servidor / resolução) para tentar voltar a ela no episódio seguinte.
+            val nextSeriesCtx = if (matchResult.isFallback) {
+                seriesCtx.copy(
+                    currentEpisode = nextEp,
+                    wasP2p = isNextP2p,
+                    playbackSessionTemplate = updatedSessionTemplate,
+                )
+            } else {
+                seriesCtx.copy(
+                    currentEpisode = nextEp,
+                    bingeGroup = candidate.behaviorHints.bingeGroup?.takeIf { it.isNotBlank() } ?: seriesCtx.bingeGroup,
+                    providerAddonId = candidate.addonId.takeIf { it.isNotBlank() } ?: seriesCtx.providerAddonId,
+                    providerName = candidate.addonName.takeIf { it.isNotBlank() } ?: seriesCtx.providerName,
+                    streamName = candidate.streamLabel,
+                    streamSubtitle = candidate.streamSubtitle,
+                    streamFilename = candidate.behaviorHints.filename ?: seriesCtx.streamFilename,
+                    wasP2p = isNextP2p,
+                    playbackSessionTemplate = updatedSessionTemplate,
+                )
+            }
+            val nextMedia = BestCineCastMedia(
+                title = nextTitle,
+                url = resolvedUrl,
+                headers = nextHeaders,
+                contentType = candidate.streamType?.takeIf { it.isNotBlank() } ?: "video/mp4",
+                isLive = false,
+                startPositionMs = 0L,
+                durationMs = 0L,
+                isP2pSource = isNextP2p,
+                seriesContext = nextSeriesCtx,
+            )
+
+            val castStarted = castMediaInternal(device, nextMedia)
+            if (castStarted) {
+                _episodeSwitchedEvents.tryEmit(
+                    BestCineCastEpisodeSwitchedEvent(
+                        id = bestCineCurrentTimeMillis(),
+                        parentMetaId = seriesCtx.parentMetaId,
+                        episode = nextEp,
+                        stream = candidate,
+                        resolvedUrl = resolvedUrl,
+                        isP2pSource = isNextP2p,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun awaitSameSourceStream(
+        seriesCtx: BestCineCastSeriesContext,
+    ): BestCineCastNextEpisodeMatcher.MatchResult? {
+        val settled = CompletableDeferred<BestCineCastNextEpisodeMatcher.MatchResult?>()
+        val collectorJob = scope.launch {
+            PlayerStreamsRepository.episodeStreamsState.collectLatest { streamsState ->
+                val allStreams = streamsState.groups.flatMap { it.streams }
+                val isLoading = streamsState.isAnyLoading || streamsState.groups.any { it.isLoading }
+                val match = BestCineCastNextEpisodeMatcher.findSameSourceStream(allStreams, seriesCtx)
+                when {
+                    match != null && match.kind == BestCineCastNextEpisodeMatcher.MatchKind.EXACT_BINGE_GROUP -> {
+                        if (!settled.isCompleted) settled.complete(match)
+                    }
+                    !isLoading -> {
+                        if (!settled.isCompleted) settled.complete(match)
+                    }
+                }
+            }
+        }
+        val result = withTimeoutOrNull(14_000L) { settled.await() }
+        collectorJob.cancel()
+        if (result != null) return result
+        val finalStreams = PlayerStreamsRepository.episodeStreamsState.value.groups.flatMap { it.streams }
+        return BestCineCastNextEpisodeMatcher.findSameSourceStream(finalStreams, seriesCtx)
+    }
+
+    private suspend fun handleNextEpisodeNotFound(
+        device: BestCineCastDevice,
+        seriesCtx: BestCineCastSeriesContext,
+        nextEp: BestCineCastEpisodeRef,
+        triggeredAutomatically: Boolean,
+        reason: String,
+    ) {
+        log.i { "DLNA próximo episódio sem mesma fonte (${nextEp.displayLabel}): $reason" }
+        _nextEpisodeFallbackEvents.tryEmit(
+            BestCineCastNextEpisodeFallbackEvent(
+                id = bestCineCurrentTimeMillis(),
+                parentMetaId = seriesCtx.parentMetaId,
+                episode = nextEp,
+                reason = reason,
+            ),
+        )
+        if (triggeredAutomatically || _isPlayerCastOverlayVisible.value) {
+            stopCastingInternal(
+                preserveError = if (triggeredAutomatically) null else reason,
+                preserveStatus = if (triggeredAutomatically) "Episódio concluído • $reason" else null,
+            )
+        } else {
+            _state.update {
+                it.copy(
+                    isLoadingNextEpisode = false,
+                    statusMessage = "Transmitindo para ${device.friendlyName}",
+                    errorMessage = "$reason Abra o player para escolher outra fonte.",
+                )
+            }
+        }
+    }
+
+    private fun recordCastProgress(
+        media: BestCineCastMedia,
+        positionSec: Int,
+        durationSec: Int,
+        markCompleted: Boolean,
+    ) {
+        val session = media.seriesContext?.playbackSessionTemplate ?: return
+        if (!markCompleted && (positionSec < 15 || durationSec < 60)) return
+        val durMs = (durationSec.coerceAtLeast(1) * 1000L)
+        val posMs = if (markCompleted) durMs else (positionSec.coerceAtLeast(0) * 1000L).coerceAtMost(durMs)
+        runCatching {
+            WatchProgressRepository.upsertPlaybackProgress(
+                session = session,
+                snapshot = PlayerPlaybackSnapshot(
+                    isLoading = false,
+                    isPlaying = false,
+                    isEnded = markCompleted,
+                    durationMs = durMs,
+                    positionMs = posMs,
+                ),
+            )
         }
     }
 
@@ -618,34 +1014,58 @@ object BestCineCastController {
     }
 
     fun stopCasting() {
-        val device = _state.value.activeDevice
+        nextEpisodeJob?.cancel()
+        nextEpisodeJob = null
+        scope.launch {
+            stopCastingInternal()
+        }
+    }
+
+    private suspend fun stopCastingInternal(
+        preserveError: String? = null,
+        preserveStatus: String? = null,
+    ) {
+        val snapshot = _state.value
+        val device = snapshot.activeDevice
+        val media = snapshot.activeMedia
         positionPollJob?.cancel()
         positionPollJob = null
-        scope.launch {
-            if (device != null) {
-                runCatching {
-                    sendAvTransportAction(
-                        controlUrl = device.avTransportControlUrl,
-                        action = "Stop",
-                        bodyXml = "<InstanceID>0</InstanceID>",
-                    )
-                }
-            }
-            BestCineCastPlatform.stopLocalStreamProxy()
-            lastKnownPositionSec = 0
-            lastSeekTimestampMs = 0L
-            _state.update {
-                it.copy(
-                    activeDevice = null,
-                    activeMedia = null,
-                    isConnecting = false,
-                    isPlayingOnTv = false,
-                    positionSec = 0,
-                    durationSec = 0,
-                    statusMessage = null,
-                    errorMessage = null,
+        if (media != null && !media.isLive) {
+            recordCastProgress(
+                media = media,
+                positionSec = snapshot.positionSec,
+                durationSec = snapshot.durationSec,
+                markCompleted = snapshot.durationSec >= BestCineCastCompletionDetector.MIN_VALID_DURATION_SEC &&
+                    snapshot.positionSec >= (snapshot.durationSec * 0.95).toInt(),
+            )
+        }
+        if (device != null) {
+            runCatching {
+                sendAvTransportAction(
+                    controlUrl = device.avTransportControlUrl,
+                    action = "Stop",
+                    bodyXml = "<InstanceID>0</InstanceID>",
                 )
             }
+        }
+        BestCineCastPlatform.stopLocalStreamProxy()
+        if (media?.isP2pSource == true && !_isPlayerCastOverlayVisible.value) {
+            runCatching { P2pStreamingEngine.stopStream() }
+        }
+        lastKnownPositionSec = 0
+        lastSeekTimestampMs = 0L
+        _state.update {
+            it.copy(
+                activeDevice = null,
+                activeMedia = null,
+                isConnecting = false,
+                isLoadingNextEpisode = false,
+                isPlayingOnTv = false,
+                positionSec = 0,
+                durationSec = 0,
+                statusMessage = preserveStatus,
+                errorMessage = preserveError,
+            )
         }
     }
 
@@ -745,6 +1165,26 @@ object BestCineCastController {
         val posSec = parseDlnaTimeToSeconds(relTime) ?: return@runCatching null
         val durSec = extractXmlTag(xml, "TrackDuration")?.let { parseDlnaTimeToSeconds(it) } ?: 0
         TvPositionInfo(positionSec = posSec.coerceAtLeast(0), durationSec = durSec.coerceAtLeast(0))
+    }.getOrNull()
+
+    private suspend fun fetchTransportState(controlUrl: String): String? = runCatching {
+        val envelope = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+              <s:Body>
+                <u:GetTransportInfo xmlns:u="$AV_TRANSPORT_SERVICE">
+                  <InstanceID>0</InstanceID>
+                </u:GetTransportInfo>
+              </s:Body>
+            </s:Envelope>
+        """.trimIndent()
+        val resp = httpClient.post(controlUrl) {
+            contentType(ContentType.Text.Xml.withParameter("charset", "utf-8"))
+            header("SOAPACTION", "\"$AV_TRANSPORT_SERVICE#GetTransportInfo\"")
+            setBody(envelope)
+        }
+        if (!resp.status.isSuccess()) return@runCatching null
+        extractXmlTag(resp.bodyAsText(), "CurrentTransportState")?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 
     private suspend fun fetchCurrentVolume(controlUrl: String): Int? = runCatching {
