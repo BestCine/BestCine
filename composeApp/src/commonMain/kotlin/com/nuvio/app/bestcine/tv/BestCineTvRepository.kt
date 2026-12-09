@@ -8,18 +8,29 @@ import com.nuvio.app.bestcine.BestCinePlatformStorage
 import com.nuvio.app.bestcine.bestCineCurrentTimeMillis
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.fetchAddonResponseText
+import com.nuvio.app.features.addons.httpGetTextWithHeaders
+import com.nuvio.app.features.addons.httpPostJsonWithHeaders
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.sanitizePlaybackHeaders
 import com.nuvio.app.features.player.sanitizePlaybackResponseHeaders
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamParser
+import io.ktor.http.encodeURLQueryComponent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 object BestCineTvRepository {
@@ -32,6 +43,94 @@ object BestCineTvRepository {
     private const val EPG_CACHE_TTL_MS = 5 * 60_000L
     private const val MATCHES_CACHE_TTL_MS = 5 * 60_000L
     private const val STABLE_FAV_PREFIX = "bc_ch::"
+    private const val LEGACY_TV_FAV_PREFIX = "bcname:"
+    private const val CLOUD_FAV_MAX = 250
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var syncedFavoritesToken: String? = null
+    private var pushFavoritesJob: Job? = null
+    private var matchesLoadJob: Job? = null
+    private var catalogLoadJob: Job? = null
+
+    @Serializable
+    private data class TvFavoritesGetResponseDto(
+        val ok: Boolean = false,
+        val hasRemote: Boolean = false,
+        val favorites: List<String> = emptyList(),
+        val updatedAt: Long = 0L,
+    )
+
+    @Serializable
+    private data class TvFavoritesPostRequestDto(
+        val favorites: List<String>,
+        val mode: String = "replace",
+    )
+
+    internal data class CloudFavoriteReconcileResult(
+        val mergedKeys: Set<String>,
+        val shouldPushToCloud: Boolean,
+        val pushMode: String = "merge",
+    )
+
+    internal fun canonicalFavoritesForCloud(keys: Set<String>): List<String> =
+        keys.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isVolatileBestCineChannelId(it) && it.length <= 160 }
+            .distinct()
+            .sorted()
+            .take(CLOUD_FAV_MAX)
+            .toList()
+
+    internal fun reconcileCloudFavorites(
+        localKeys: Set<String>,
+        remoteKeys: List<String>,
+        hasRemote: Boolean,
+        alreadySyncedForToken: Boolean,
+    ): CloudFavoriteReconcileResult {
+        val cleanRemote = remoteKeys.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.length <= 160 }
+            .toCollection(linkedSetOf())
+        val localCanonical = canonicalFavoritesForCloud(localKeys).toSet()
+
+        if (!hasRemote) {
+            return CloudFavoriteReconcileResult(
+                mergedKeys = localKeys,
+                shouldPushToCloud = localCanonical.isNotEmpty(),
+                pushMode = "merge",
+            )
+        }
+
+        if (cleanRemote.isEmpty()) {
+            return if (!alreadySyncedForToken && localCanonical.isNotEmpty()) {
+                CloudFavoriteReconcileResult(
+                    mergedKeys = localKeys,
+                    shouldPushToCloud = true,
+                    pushMode = "merge",
+                )
+            } else {
+                CloudFavoriteReconcileResult(
+                    mergedKeys = emptySet(),
+                    shouldPushToCloud = false,
+                )
+            }
+        }
+
+        if (!alreadySyncedForToken && localCanonical.any { it !in cleanRemote }) {
+            val combined = linkedSetOf<String>()
+            combined.addAll(cleanRemote)
+            combined.addAll(localCanonical)
+            return CloudFavoriteReconcileResult(
+                mergedKeys = combined,
+                shouldPushToCloud = true,
+                pushMode = "merge",
+            )
+        }
+
+        return CloudFavoriteReconcileResult(
+            mergedKeys = cleanRemote,
+            shouldPushToCloud = false,
+        )
+    }
     private val epgNowRegex = Regex(
         """Agora\s*\(\s*(\d{2}):(\d{2})\s*[–—-]\s*(\d{2}):(\d{2})\s*\)\s*:\s*(.+)""",
         RegexOption.IGNORE_CASE,
@@ -79,6 +178,89 @@ object BestCineTvRepository {
         publishFilteredChannels(allRawChannels)
     }
 
+    fun onAccountSessionChanged(syncNow: Boolean = false) {
+        pushFavoritesJob?.cancel()
+        pushFavoritesJob = null
+        syncedFavoritesToken = null
+        if (syncNow) {
+            syncScope.launch {
+                syncFavoritesFromCloud(force = true)
+            }
+        }
+    }
+
+    suspend fun syncFavoritesFromCloud(force: Boolean = false) {
+        val session = BestCineAccountRepository.state.value.session ?: return
+        val token = session.user.tokenInstalacao.trim()
+        if (!token.startsWith("bc_")) return
+        val alreadySynced = syncedFavoritesToken == token
+        if (!force && alreadySynced) return
+
+        val url = "${session.normalizedBaseUrl}/api/app/tv-favorites?token=${token.encodeURLQueryComponent()}"
+        val response = runCatching {
+            withContext(Dispatchers.Default) {
+                val raw = httpGetTextWithHeaders(
+                    url = url,
+                    headers = mapOf(
+                        "Accept" to "application/json",
+                        "Cache-Control" to "no-store, no-cache",
+                    ),
+                )
+                json.decodeFromString<TvFavoritesGetResponseDto>(raw)
+            }
+        }.getOrNull() ?: return
+
+        if (!response.ok) return
+
+        val localKeys = ensurePersistedFavoritesLoaded()
+        val reconciled = reconcileCloudFavorites(
+            localKeys = localKeys,
+            remoteKeys = response.favorites,
+            hasRemote = response.hasRemote,
+            alreadySyncedForToken = alreadySynced,
+        )
+        syncedFavoritesToken = token
+
+        if (reconciled.mergedKeys != persistedFavoriteKeys) {
+            persistedFavoriteKeys = reconciled.mergedKeys
+            runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(reconciled.mergedKeys) }
+            if (allRawChannels.isNotEmpty()) {
+                publishFilteredChannels(allRawChannels)
+            }
+        }
+
+        if (reconciled.shouldPushToCloud) {
+            schedulePushFavoritesToCloud(mode = reconciled.pushMode, immediate = true)
+        }
+    }
+
+    private fun schedulePushFavoritesToCloud(mode: String = "replace", immediate: Boolean = false) {
+        val session = BestCineAccountRepository.state.value.session ?: return
+        val token = session.user.tokenInstalacao.trim()
+        if (!token.startsWith("bc_")) return
+        val payloadList = canonicalFavoritesForCloud(persistedFavoriteKeys)
+        pushFavoritesJob?.cancel()
+        pushFavoritesJob = syncScope.launch {
+            if (!immediate) delay(600L)
+            val url = "${session.normalizedBaseUrl}/api/app/tv-favorites"
+            val body = json.encodeToString(TvFavoritesPostRequestDto(favorites = payloadList, mode = mode))
+            runCatching {
+                httpPostJsonWithHeaders(
+                    url = url,
+                    body = body,
+                    headers = mapOf(
+                        "Authorization" to "Bearer $token",
+                        "Accept" to "application/json",
+                        "Cache-Control" to "no-store",
+                    ),
+                )
+                syncedFavoritesToken = token
+            }.onFailure { err ->
+                log.w(err) { "Falha silenciosa ao sincronizar favoritos de TV na nuvem" }
+            }
+        }
+    }
+
     private fun publishFilteredChannels(rawChannels: List<BestCineTvChannel>) {
         val isRestricted = BestCineParentalControl.isRestricted()
         val visibleChannels = BestCineParentalControl.filterTvChannels(rawChannels)
@@ -122,10 +304,15 @@ object BestCineTvRepository {
         }
 
     private fun extractStableFavoriteName(key: String): String? {
-        if (!key.startsWith(STABLE_FAV_PREFIX)) return null
-        val rest = key.removePrefix(STABLE_FAV_PREFIX)
-        val sep = rest.indexOf("::")
-        return if (sep >= 0) rest.substring(sep + 2).takeIf { it.isNotEmpty() } else rest.takeIf { it.isNotEmpty() }
+        if (key.startsWith(STABLE_FAV_PREFIX)) {
+            val rest = key.removePrefix(STABLE_FAV_PREFIX)
+            val sep = rest.indexOf("::")
+            return if (sep >= 0) rest.substring(sep + 2).takeIf { it.isNotEmpty() } else rest.takeIf { it.isNotEmpty() }
+        }
+        if (key.startsWith(LEGACY_TV_FAV_PREFIX)) {
+            return key.removePrefix(LEGACY_TV_FAV_PREFIX).trim().takeIf { it.isNotEmpty() }
+        }
+        return null
     }
 
     private fun ensurePersistedFavoritesLoaded(): Set<String> {
@@ -157,8 +344,8 @@ object BestCineTvRepository {
         val resolvedIds = linkedSetOf<String>()
 
         loaded.forEach { key ->
-            if (key.startsWith(STABLE_FAV_PREFIX)) {
-                val exactMatches = byStableKey[key].orEmpty()
+            if (key.startsWith(STABLE_FAV_PREFIX) || key.startsWith(LEGACY_TV_FAV_PREFIX)) {
+                val exactMatches = if (key.startsWith(STABLE_FAV_PREFIX)) byStableKey[key].orEmpty() else emptyList()
                 if (exactMatches.isNotEmpty()) {
                     exactMatches.forEach { resolvedIds += it.id }
                 } else {
@@ -193,6 +380,7 @@ object BestCineTvRepository {
         if (migrated) {
             persistedFavoriteKeys = updatedPersisted
             runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(updatedPersisted) }
+            schedulePushFavoritesToCloud(mode = "merge")
         }
 
         return resolvedIds
@@ -230,7 +418,8 @@ object BestCineTvRepository {
         val matchingKeys = currentPersisted.filter { key ->
             key == cleanId ||
                 key == targetKey ||
-                (targetNormName != null && key.startsWith(STABLE_FAV_PREFIX) && extractStableFavoriteName(key) == targetNormName &&
+                (targetNormName != null && (key.startsWith(STABLE_FAV_PREFIX) || key.startsWith(LEGACY_TV_FAV_PREFIX)) &&
+                    extractStableFavoriteName(key) == targetNormName &&
                     channels.none { other -> other.id != cleanId && stableFavoriteKey(other) == key })
         }
 
@@ -242,6 +431,7 @@ object BestCineTvRepository {
 
         persistedFavoriteKeys = currentPersisted
         runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(currentPersisted) }
+        schedulePushFavoritesToCloud(mode = "replace")
 
         val resolvedIds = if (channels.isNotEmpty()) {
             resolveAndMigrateFavorites(channels)
@@ -291,6 +481,10 @@ object BestCineTvRepository {
     }
 
     suspend fun ensureMatchesLoaded(forceRefresh: Boolean = false) {
+        if (matchesLoadJob?.isActive == true) {
+            matchesLoadJob?.join()
+            return
+        }
         val current = _uiState.value.matchesState
         if (current.isLoading) return
         val now = bestCineCurrentTimeMillis()
@@ -298,57 +492,60 @@ object BestCineTvRepository {
             return
         }
 
-        _uiState.update { state ->
-            state.copy(
-                matchesState = state.matchesState.copy(
-                    isLoading = true,
-                    error = null,
-                ),
-            )
-        }
+        val job = syncScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    matchesState = state.matchesState.copy(
+                        isLoading = true,
+                        error = null,
+                    ),
+                )
+            }
 
-        val fetched = runCatching {
-            withContext(Dispatchers.Default) {
+            val fetched = runCatching {
                 BestCineTvMatchesParser.fetchDailyMatches()
             }
-        }
 
-        fetched.fold(
-            onSuccess = { result ->
-                val doneAt = bestCineCurrentTimeMillis()
-                _uiState.update { state ->
-                    val nextMatchesState = BestCineMatchesState(
-                        isLoading = false,
-                        hasLoadedOnce = true,
-                        matches = result.matches,
-                        source = result.source,
-                        selectedSportCategory = state.matchesState.selectedSportCategory,
-                        error = null,
-                        fetchedAtMs = doneAt,
-                    )
-                    state.copy(
-                        matchesState = nextMatchesState,
-                        categories = buildCategories(state.channels, state.favoriteChannelIds, result.matches.size),
-                    )
-                }
-            },
-            onFailure = { err ->
-                log.w(err) { "Erro ao carregar jogos de hoje" }
-                val detail = formatTechnicalErrorDetail(err)
-                _uiState.update { state ->
-                    state.copy(
-                        matchesState = state.matchesState.copy(
+            fetched.fold(
+                onSuccess = { result ->
+                    val doneAt = bestCineCurrentTimeMillis()
+                    _uiState.update { state ->
+                        val nextMatchesState = BestCineMatchesState(
                             isLoading = false,
                             hasLoadedOnce = true,
-                            error = buildString {
-                                append("Não foi possível carregar os jogos de hoje.")
-                                if (detail != null) append("\n(Motivo: $detail)")
-                            },
-                        ),
-                    )
-                }
-            },
-        )
+                            matches = result.matches,
+                            source = result.source,
+                            selectedSportCategory = state.matchesState.selectedSportCategory,
+                            error = null,
+                            fetchedAtMs = doneAt,
+                        )
+                        state.copy(
+                            matchesState = nextMatchesState,
+                            categories = buildCategories(state.channels, state.favoriteChannelIds, result.matches.size),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    log.w(err) { "Erro ao carregar jogos de hoje" }
+                    val detail = formatTechnicalErrorDetail(err)
+                    _uiState.update { state ->
+                        state.copy(
+                            matchesState = state.matchesState.copy(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                error = buildString {
+                                    append("Não foi possível carregar os jogos de hoje.")
+                                    if (detail != null) append("\n(Motivo: $detail)")
+                                },
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+        matchesLoadJob = job
+        job.join()
     }
 
     fun setSelectedSportCategory(sport: BestCineSportCategory?) {
@@ -472,6 +669,10 @@ object BestCineTvRepository {
     }
 
     suspend fun ensureCatalogLoaded(forceRefresh: Boolean = false) {
+        if (catalogLoadJob?.isActive == true) {
+            catalogLoadJob?.join()
+            return
+        }
         val current = _uiState.value
         if (current.isLoadingCatalog) return
         if (!forceRefresh && current.hasLoadedOnce && current.channels.isNotEmpty()) return
@@ -488,19 +689,19 @@ object BestCineTvRepository {
             return
         }
 
-        _uiState.update {
-            it.copy(
-                isLoadingCatalog = true,
-                catalogError = null,
-                bannerMessage = null,
-            )
-        }
+        val job = syncScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingCatalog = true,
+                    catalogError = null,
+                    bannerMessage = null,
+                )
+            }
 
-        val catalogUrl = "$addonBaseUrl/bestcine-tv/catalog.json"
-        log.i { "Carregando grade de TV ao vivo exclusiva BestCine (1 requisição): $catalogUrl" }
+            val catalogUrl = "$addonBaseUrl/bestcine-tv/catalog.json"
+            log.i { "Carregando grade de TV ao vivo exclusiva BestCine (1 requisição): $catalogUrl" }
 
-        val result = runCatching {
-            withContext(Dispatchers.Default) {
+            val result = runCatching {
                 val payload = fetchAddonResponseText(catalogUrl, forceRefresh = forceRefresh)
                 val dto = json.decodeFromString<BestCineTvCatalogResponseDto>(payload)
                 dto.metas
@@ -525,31 +726,48 @@ object BestCineTvRepository {
                         )
                     }
             }
-        }
 
-        result.fold(
-            onSuccess = { channels ->
-                allRawChannels = channels
-                if (forceRefresh) {
-                    BestCineTvZappingGuard.clearCache()
-                }
-                publishFilteredChannels(channels)
-            },
-            onFailure = { error ->
-                log.e(error) { "Erro ao carregar grade de TV BestCine" }
-                val detail = formatTechnicalErrorDetail(error)
-                _uiState.update {
-                    it.copy(
-                        isLoadingCatalog = false,
-                        hasLoadedOnce = true,
-                        catalogError = buildString {
-                            append("Não foi possível carregar os canais ao vivo no momento. Verifique sua conexão e tente novamente.")
-                            if (detail != null) append("\n(Motivo: $detail)")
-                        },
-                    )
-                }
-            },
-        )
+            result.fold(
+                onSuccess = { channels ->
+                    allRawChannels = channels
+                    if (forceRefresh) {
+                        BestCineTvZappingGuard.clearCache()
+                    }
+                    publishFilteredChannels(channels)
+                    syncScope.launch {
+                        syncFavoritesFromCloud(force = forceRefresh)
+                    }
+                },
+                onFailure = { error ->
+                    if (error is CancellationException) throw error
+                    log.e(error) { "Erro ao carregar grade de TV BestCine" }
+                    val detail = formatTechnicalErrorDetail(error)
+                    _uiState.update {
+                        it.copy(
+                            isLoadingCatalog = false,
+                            hasLoadedOnce = true,
+                            catalogError = buildString {
+                                append("Não foi possível carregar os canais ao vivo no momento. Verifique sua conexão e tente novamente.")
+                                if (detail != null) append("\n(Motivo: $detail)")
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        catalogLoadJob = job
+        job.join()
+    }
+
+    private fun resolveCategoryAfterOpeningChannel(
+        currentCategory: String,
+        categories: List<BestCineTvCategoryItem>,
+        channel: BestCineTvChannel,
+    ): String {
+        if (currentCategory != BESTCINE_TV_MATCHES_CATEGORY) return currentCategory
+        return categories.firstOrNull {
+            it.name.equals(channel.group, ignoreCase = true)
+        }?.name ?: BESTCINE_TV_ALL_CATEGORY
     }
 
     suspend fun openChannelEmbedded(channel: BestCineTvChannel): BestCineTvResolveResult {
@@ -571,9 +789,12 @@ object BestCineTvRepository {
 
         // 1. Reaproveita cache curto em RAM (45s) — zero hit no servidor!
         BestCineTvZappingGuard.getCachedStreams(channel.id)?.let { cached ->
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val nextCategory = resolveCategoryAfterOpeningChannel(state.selectedCategory, state.categories, channel)
+                state.copy(
                     openingChannelId = null,
+                    selectedCategory = nextCategory,
+                    searchQuery = if (nextCategory != state.selectedCategory) "" else state.searchQuery,
                     activeChannel = channel,
                     activeStreams = cached,
                     activeStreamIndex = 0,
@@ -657,9 +878,12 @@ object BestCineTvRepository {
                 }
 
                 BestCineTvZappingGuard.cacheStreams(channel.id, playable)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    val nextCategory = resolveCategoryAfterOpeningChannel(state.selectedCategory, state.categories, channel)
+                    state.copy(
                         openingChannelId = null,
+                        selectedCategory = nextCategory,
+                        searchQuery = if (nextCategory != state.selectedCategory) "" else state.searchQuery,
                         activeChannel = channel,
                         activeStreams = playable,
                         activeStreamIndex = 0,

@@ -187,6 +187,7 @@ fun LibraryScreen(
         selectedTypeName?.let { runCatching { CloudLibraryItemType.valueOf(it) }.getOrNull() }
     }
     var selectedCloudItemKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var librarySearchQuery by rememberSaveable { mutableStateOf("") }
     var libraryGenre by rememberSaveable { mutableStateOf<String?>(null) }
     var libraryYear by rememberSaveable { mutableStateOf<String?>(null) }
     var libraryWatchedFilterName by rememberSaveable { mutableStateOf(LibraryWatchedFilter.ALL.name) }
@@ -211,10 +212,13 @@ fun LibraryScreen(
     }
     val providerOrders = rememberLibraryProviderOrders(uiState.sourceMode, orderListKeys, effectiveSortOption)
     val visibleSortOption = if (providerOrders.failed) LibrarySortOption.DEFAULT else effectiveSortOption
-    val sortedSections = remember(uiState.sections, displaySettings, uiState.sourceMode, sourceMode, providerOrders) {
+    val filteredSavedSections = remember(uiState.sections, librarySearchQuery) {
+        filterLibrarySectionsByQuery(uiState.sections, librarySearchQuery)
+    }
+    val sortedSections = remember(filteredSavedSections, displaySettings, uiState.sourceMode, sourceMode, providerOrders) {
         if (sourceMode == LibraryViewMode.Saved && displaySettings.layoutMode == LibraryLayoutMode.HORIZONTAL) {
             sortLibrarySections(
-                sections = uiState.sections,
+                sections = filteredSavedSections,
                 selected = visibleSortOption,
                 sourceMode = uiState.sourceMode,
                 providerOrders = providerOrders.ranks,
@@ -224,7 +228,7 @@ fun LibraryScreen(
         }
     }
     val verticalProjection = remember(
-        uiState.sections,
+        filteredSavedSections,
         uiState.sourceMode,
         libraryGenre,
         libraryYear,
@@ -237,7 +241,7 @@ fun LibraryScreen(
     ) {
         if (sourceMode == LibraryViewMode.Saved && displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
             buildLibraryVerticalProjection(
-                sections = uiState.sections,
+                sections = filteredSavedSections,
                 sourceMode = uiState.sourceMode,
                 selectedSectionKey = displaySettings.selectedSectionKey,
                 selectedType = displaySettings.selectedType,
@@ -556,6 +560,13 @@ fun LibraryScreen(
                     }
 
                     else -> {
+                        item(key = "library-saved-search") {
+                            SavedLibrarySearchField(
+                                query = librarySearchQuery,
+                                onQueryChange = { librarySearchQuery = it },
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
                         item(
                             key = "library-saved-controls:${uiState.sourceMode}:" +
                                 "${displaySettings.layoutMode}:$effectiveSortOption",
@@ -576,27 +587,43 @@ fun LibraryScreen(
                                     .padding(horizontal = 16.dp),
                             )
                         }
-                        when (displaySettings.layoutMode) {
-                            LibraryLayoutMode.HORIZONTAL -> librarySections(
-                                displaySections = librarySectionsDisplay,
-                                watchedKeys = watchedUiState.watchedKeys,
-                                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                                sortOption = effectiveSortOption,
-                                posterPattern = effectivePosterPattern,
-                                onPosterClick = onPosterClick,
-                                onSectionViewAllClick = onSectionViewAllClick,
-                                onPosterLongClick = onPosterLongClick,
-                                onDisintegrated = disintegration::onExited,
-                            )
-                            LibraryLayoutMode.VERTICAL -> libraryVerticalContent(
-                                projection = verticalProjection,
-                                columns = gridColumns,
-                                watchedKeys = watchedUiState.watchedKeys,
-                                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                                posterPattern = effectivePosterPattern,
-                                onPosterClick = onPosterClick,
-                                onPosterLongClick = onPosterLongClick,
-                            )
+                        val hasNoSearchMatches = librarySearchQuery.isNotBlank() && when (displaySettings.layoutMode) {
+                            LibraryLayoutMode.HORIZONTAL -> librarySectionsDisplay.isEmpty()
+                            LibraryLayoutMode.VERTICAL -> verticalProjection.entries.isEmpty()
+                        }
+                        if (hasNoSearchMatches) {
+                            item(key = "library-saved-no-search-matches") {
+                                HomeEmptyStateCard(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    title = "Nenhum título encontrado",
+                                    message = "Não encontramos filmes ou séries na sua biblioteca para \"${librarySearchQuery.trim()}\".",
+                                    actionLabel = "Limpar pesquisa",
+                                    onActionClick = { librarySearchQuery = "" },
+                                )
+                            }
+                        } else {
+                            when (displaySettings.layoutMode) {
+                                LibraryLayoutMode.HORIZONTAL -> librarySections(
+                                    displaySections = librarySectionsDisplay,
+                                    watchedKeys = watchedUiState.watchedKeys,
+                                    fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                                    sortOption = effectiveSortOption,
+                                    posterPattern = effectivePosterPattern,
+                                    onPosterClick = onPosterClick,
+                                    onSectionViewAllClick = onSectionViewAllClick,
+                                    onPosterLongClick = onPosterLongClick,
+                                    onDisintegrated = disintegration::onExited,
+                                )
+                                LibraryLayoutMode.VERTICAL -> libraryVerticalContent(
+                                    projection = verticalProjection,
+                                    columns = gridColumns,
+                                    watchedKeys = watchedUiState.watchedKeys,
+                                    fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                                    posterPattern = effectivePosterPattern,
+                                    onPosterClick = onPosterClick,
+                                    onPosterLongClick = onPosterLongClick,
+                                )
+                            }
                         }
                     }
                 }
@@ -759,6 +786,38 @@ private fun LazyListScope.cloudLibraryContent(
             }
         }
     }
+}
+
+@Composable
+private fun SavedLibrarySearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        placeholder = { Text("Pesquisar na biblioteca (filmes e séries)...") },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+            )
+        },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(Res.string.compose_search_clear),
+                    )
+                }
+            }
+        },
+    )
 }
 
 @Composable

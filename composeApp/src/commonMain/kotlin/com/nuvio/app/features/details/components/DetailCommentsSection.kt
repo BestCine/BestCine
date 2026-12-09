@@ -23,6 +23,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.features.trakt.TraktCommentTranslator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -178,10 +181,12 @@ private fun CommentCard(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val isAmoled = colorScheme.background == Color.Black && colorScheme.surface == Color(0xFF050505)
+    val translations by TraktCommentTranslator.translations.collectAsStateWithLifecycle()
+    val translatedText = if (!review.hasSpoilerContent) translations[review.id] else null
     val bodyText = if (review.hasSpoilerContent) {
         stringResource(Res.string.detail_comments_spoiler_card)
     } else {
-        review.comment
+        translatedText ?: review.comment
     }
 
     BoxWithConstraints {
@@ -213,8 +218,15 @@ private fun CommentCard(
                     fontWeight = FontWeight.SemiBold,
                 )
 
-                if (review.review) {
-                    CommentChip(text = stringResource(Res.string.detail_comments_badge_review))
+                if (review.review || translatedText != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (review.review) {
+                            CommentChip(text = stringResource(Res.string.detail_comments_badge_review))
+                        }
+                        if (translatedText != null) {
+                            CommentChip(text = "PT-BR")
+                        }
+                    }
                 }
 
                 Text(

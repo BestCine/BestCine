@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,8 +30,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,9 +43,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.trakt.TraktCommentReview
+import com.nuvio.app.features.trakt.TraktCommentTranslator
+import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -56,6 +66,12 @@ fun CommentDetailSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val translations by TraktCommentTranslator.translations.collectAsStateWithLifecycle()
+    val cachedTranslation = translations[comment.id]
+    var showTranslated by remember(comment.id) { mutableStateOf(cachedTranslation != null) }
+    var isTranslating by remember(comment.id) { mutableStateOf(false) }
+    var translateError by remember(comment.id) { mutableStateOf<String?>(null) }
     val isSpoilerRevealed = rememberSaveable(comment.id) {
         mutableStateOf(!comment.hasSpoilerContent)
     }
@@ -157,9 +173,94 @@ fun CommentDetailSheet(
                 }
             }
 
-            if (comment.review) {
+            if (comment.review || !isSpoilerHidden) {
                 Spacer(modifier = Modifier.height(12.dp))
-                CommentDetailChip(text = stringResource(Res.string.detail_comments_badge_review))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (comment.review) {
+                        CommentDetailChip(text = stringResource(Res.string.detail_comments_badge_review))
+                    }
+                    if (!isSpoilerHidden) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (showTranslated && cachedTranslation != null) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                )
+                                .clickable(enabled = !isTranslating) {
+                                    translateError = null
+                                    if (showTranslated && cachedTranslation != null) {
+                                        showTranslated = false
+                                    } else if (cachedTranslation != null) {
+                                        showTranslated = true
+                                    } else {
+                                        isTranslating = true
+                                        coroutineScope.launch {
+                                            val result = TraktCommentTranslator.translateToPtBr(
+                                                commentId = comment.id,
+                                                originalText = comment.comment,
+                                            )
+                                            isTranslating = false
+                                            result.fold(
+                                                onSuccess = { showTranslated = true },
+                                                onFailure = { translateError = "Não foi possível traduzir agora." },
+                                            )
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isTranslating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = null,
+                                    tint = if (showTranslated && cachedTranslation != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    isTranslating -> "Traduzindo..."
+                                    showTranslated && cachedTranslation != null -> "Ver original"
+                                    else -> "Traduzir para PT-BR"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (showTranslated && cachedTranslation != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+                translateError?.let { err ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -173,6 +274,8 @@ fun CommentDetailSheet(
                 Text(
                     text = if (isSpoilerHidden) {
                         stringResource(Res.string.detail_comments_spoiler_hidden_sheet)
+                    } else if (showTranslated && cachedTranslation != null) {
+                        cachedTranslation
                     } else {
                         comment.comment
                     },

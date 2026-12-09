@@ -341,6 +341,7 @@ object BestCineAccountRepository {
             syncedSession.user.avatar,
         )
         ensureBanWatchdogRunning()
+        BestCineTvRepository.onAccountSessionChanged(syncNow = true)
         if (initialManifest == null) {
             scope.launch {
                 syncManifest(
@@ -851,6 +852,7 @@ object BestCineAccountRepository {
         banWatchdogJob?.cancel()
         banWatchdogJob = null
         BestCineTvRepository.closeEmbeddedPlayer()
+        BestCineTvRepository.onAccountSessionChanged(syncNow = false)
         BestCinePlatformStorage.clearSession()
         _state.value = BestCineAccountUiState()
         AddonRepository.clearAddonsForBestCineLogout()
@@ -893,6 +895,7 @@ object BestCineAccountRepository {
         banWatchdogJob?.cancel()
         banWatchdogJob = null
         BestCineTvRepository.closeEmbeddedPlayer()
+        BestCineTvRepository.onAccountSessionChanged(syncNow = false)
         BestCinePlatformStorage.clearSession()
         _state.value = BestCineAccountUiState(
             session = null,

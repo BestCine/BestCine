@@ -11,6 +11,13 @@ enum class SearchEmptyStateReason {
     RequestFailed,
 }
 
+data class SearchSuggestion(
+    val title: String,
+    val subtitle: String? = null,
+    val mediaType: String? = null,
+    val fromHistory: Boolean = false,
+)
+
 data class SearchUiState(
     val isLoading: Boolean = false,
     val sections: List<HomeCatalogSection> = emptyList(),

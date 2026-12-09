@@ -16,8 +16,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,15 +112,20 @@ fun SearchScreen(
     scrollToTopRequests: Flow<Unit> = emptyFlow(),
 ) {
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
     var isRecentSectionFocused by remember { mutableStateOf(false) }
     var isPointerInteractingWithRecent by remember { mutableStateOf(false) }
+    var isSuggestionSectionFocused by remember { mutableStateOf(false) }
+    var isPointerInteractingWithSuggestions by remember { mutableStateOf(false) }
 
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) {
             isSearchFocused = false
             isRecentSectionFocused = false
             isPointerInteractingWithRecent = false
+            isSuggestionSectionFocused = false
+            isPointerInteractingWithSuggestions = false
             focusRequester.freeFocus()
             listState.stopScroll()
         }
@@ -142,11 +151,13 @@ fun SearchScreen(
         HomeCatalogSettingsRepository.uiState
     }.collectAsStateWithLifecycle()
     val recentSearches by SearchHistoryRepository.uiState.collectAsStateWithLifecycle()
+    val suggestions by SearchRepository.suggestions.collectAsStateWithLifecycle()
     val watchedUiState by WatchedRepository.uiState.collectAsStateWithLifecycle()
     val fullyWatchedSeriesKeys by WatchedRepository.fullyWatchedSeriesKeys.collectAsStateWithLifecycle()
     val networkStatusUiState by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var lastRequestedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var suppressSuggestionsForQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var observedOfflineState by remember { mutableStateOf(false) }
     val discoverInFocus by remember(query, listState) {
         derivedStateOf {
@@ -169,6 +180,20 @@ fun SearchScreen(
     ScreenActivityEffect(addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
         SearchRepository.refreshDiscover(addonsUiState.addons)
+    }
+
+    ScreenActivityEffect(query, recentSearches, suppressSuggestionsForQuery) { screenActive ->
+        if (!screenActive) return@ScreenActivityEffect
+        val normalizedQuery = query.trim()
+        if (normalizedQuery.length < 2 || suppressSuggestionsForQuery == normalizedQuery) {
+            SearchRepository.clearSuggestions()
+        } else {
+            delay(180)
+            SearchRepository.fetchSuggestions(
+                query = normalizedQuery,
+                recentSearches = recentSearches,
+            )
+        }
     }
 
     ScreenActivityEffect(query, addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent) { screenActive ->
@@ -295,6 +320,12 @@ fun SearchScreen(
                         NuvioInputField(
                             value = query,
                             onValueChange = {
+                                if (it != query) {
+                                    isSearchFocused = true
+                                }
+                                if (it.trim() != suppressSuggestionsForQuery) {
+                                    suppressSuggestionsForQuery = null
+                                }
                                 query = it
                             },
                             placeholder = stringResource(Res.string.compose_search_placeholder),
@@ -307,7 +338,15 @@ fun SearchScreen(
                                 },
                             trailingContent = if (query.isNotBlank()) {
                                 {
-                                    IconButton(onClick = { query = "" }) {
+                                    IconButton(
+                                        onClick = {
+                                            suppressSuggestionsForQuery = null
+                                            query = ""
+                                            SearchRepository.clearSuggestions()
+                                            isSearchFocused = true
+                                            focusRequester.requestFocus()
+                                        },
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(Res.string.compose_search_clear),
@@ -336,8 +375,20 @@ fun SearchScreen(
                     SearchRecentSection(
                         recentSearches = recentSearches,
                         onSearchPress = { recentQuery ->
+                            val trimmed = recentQuery.trim()
                             isPointerInteractingWithRecent = false
-                            query = recentQuery
+                            isRecentSectionFocused = false
+                            isPointerInteractingWithSuggestions = false
+                            isSuggestionSectionFocused = false
+                            suppressSuggestionsForQuery = trimmed
+                            query = trimmed
+                            lastRequestedQuery = trimmed
+                            SearchRepository.clearSuggestions()
+                            SearchRepository.search(
+                                query = trimmed,
+                                addons = addonsUiState.addons,
+                            )
+                            focusManager.clearFocus()
                         },
                         onRemoveSearch = { recentQuery ->
                             isPointerInteractingWithRecent = false
@@ -376,6 +427,36 @@ fun SearchScreen(
             } else {
                 val normalizedQuery = query.trim()
                 val isWaitingForSearch = normalizedQuery.isNotBlank() && lastRequestedQuery != normalizedQuery
+                val showSuggestions = suggestions.isNotEmpty() &&
+                    suppressSuggestionsForQuery != normalizedQuery &&
+                    (isSearchFocused || isSuggestionSectionFocused || isPointerInteractingWithSuggestions)
+                if (showSuggestions) {
+                    item(key = "search_suggestions") {
+                        SearchSuggestionsSection(
+                            suggestions = suggestions,
+                            onSuggestionClick = { suggestion ->
+                                val trimmed = suggestion.title.trim()
+                                isPointerInteractingWithSuggestions = false
+                                isSuggestionSectionFocused = false
+                                suppressSuggestionsForQuery = trimmed
+                                query = trimmed
+                                lastRequestedQuery = trimmed
+                                SearchRepository.clearSuggestions()
+                                SearchRepository.search(
+                                    query = trimmed,
+                                    addons = addonsUiState.addons,
+                                )
+                                focusManager.clearFocus()
+                            },
+                            onSuggestionFocusChanged = { focused ->
+                                isSuggestionSectionFocused = focused
+                            },
+                            onSuggestionPointerPressChange = { pressed ->
+                                isPointerInteractingWithSuggestions = pressed
+                            },
+                        )
+                    }
+                }
                 when {
                     isWaitingForSearch -> {
                         items(2) {
@@ -503,6 +584,86 @@ private fun SearchEmptyStateCard(
         },
         onActionClick = if (reason == SearchEmptyStateReason.RequestFailed) onRetry else null,
     )
+}
+
+@Composable
+internal fun SearchSuggestionsSection(
+    suggestions: List<SearchSuggestion>,
+    onSuggestionClick: (SearchSuggestion) -> Unit,
+    modifier: Modifier = Modifier,
+    onSuggestionFocusChanged: (Boolean) -> Unit = {},
+    onSuggestionPointerPressChange: (Boolean) -> Unit = {},
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { onSuggestionFocusChanged(it.hasFocus) }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Press -> onSuggestionPointerPressChange(true)
+                            PointerEventType.Release,
+                            PointerEventType.Exit,
+                            -> {
+                                if (!event.changes.any { it.pressed }) {
+                                    onSuggestionPointerPressChange(false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "Sugestões",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+        )
+        suggestions.forEach { suggestion ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .clickable(onClick = { onSuggestionClick(suggestion) })
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (suggestion.fromHistory) Icons.Rounded.History else Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = suggestion.title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                suggestion.subtitle?.let { sub ->
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+    }
 }
 
 @Composable

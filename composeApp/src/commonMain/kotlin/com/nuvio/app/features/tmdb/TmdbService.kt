@@ -1,7 +1,10 @@
 package com.nuvio.app.features.tmdb
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.bestcine.BestCineParentalControl
 import com.nuvio.app.features.addons.httpGetText
+import com.nuvio.app.features.search.SearchSuggestion
+import io.ktor.http.encodeURLQueryComponent
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -13,7 +16,9 @@ object TmdbService {
     private val json = Json { ignoreUnknownKeys = true }
     private val imdbToTmdbCache = linkedMapOf<String, String>()
     private val tmdbToImdbCache = linkedMapOf<String, String>()
+    private val searchSuggestionsCache = linkedMapOf<String, List<SearchSuggestion>>()
     private val cacheMutex = Mutex()
+    private const val MAX_SUGGESTION_CACHE_ENTRIES = 60
 
     suspend fun ensureTmdbId(videoId: String, mediaType: String, fallbackImdbId: String? = null): String? {
         val apiKey = TmdbSettingsRepository.effectiveApiKey()
@@ -65,6 +70,88 @@ object TmdbService {
         }
         return imdbId
     }
+
+    suspend fun fetchSearchSuggestions(
+        query: String,
+        limit: Int = 6,
+    ): List<SearchSuggestion> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2 || limit <= 0) return emptyList()
+        val apiKey = TmdbSettingsRepository.effectiveApiKey().trim()
+        if (apiKey.isEmpty()) return emptyList()
+
+        val language = normalizeTmdbLanguage(TmdbSettingsRepository.snapshot().language)
+        val isRestricted = BestCineParentalControl.isRestricted()
+        val cacheKey = "${cleanQuery.lowercase()}|$language|$isRestricted|$limit"
+        cacheMutex.withLock {
+            searchSuggestionsCache[cacheKey]?.let { return it }
+        }
+
+        val url = buildTmdbUrl(
+            endpoint = "search/multi",
+            apiKey = apiKey,
+            query = mapOf(
+                "query" to cleanQuery.encodeURLQueryComponent(),
+                "language" to language,
+                "include_adult" to "false",
+                "page" to "1",
+            ),
+        )
+        val raw = runCatching { httpGetText(url) }.getOrNull() ?: return emptyList()
+        val parsed = parseTmdbMultiSuggestionsJson(
+            rawJson = raw,
+            limit = limit,
+            kidsOnly = isRestricted,
+        )
+        if (parsed.isNotEmpty()) {
+            cacheMutex.withLock {
+                if (searchSuggestionsCache.size >= MAX_SUGGESTION_CACHE_ENTRIES) {
+                    searchSuggestionsCache.keys.firstOrNull()?.let(searchSuggestionsCache::remove)
+                }
+                searchSuggestionsCache[cacheKey] = parsed
+            }
+        }
+        return parsed
+    }
+
+    internal fun parseTmdbMultiSuggestionsJson(
+        rawJson: String,
+        limit: Int = 6,
+        kidsOnly: Boolean = false,
+    ): List<SearchSuggestion> {
+        if (rawJson.isBlank() || limit <= 0) return emptyList()
+        val dto = runCatching { json.decodeFromString<TmdbMultiSearchResponse>(rawJson) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<SearchSuggestion>()
+        val seen = hashSetOf<String>()
+        for (item in dto.results) {
+            if (out.size >= limit) break
+            val mediaType = when (item.mediaType.lowercase()) {
+                "movie" -> "movie"
+                "tv" -> "series"
+                else -> continue
+            }
+            if (item.adult) continue
+            if (kidsOnly && item.genreIds.none { it in KIDS_ALLOWED_TMDB_GENRE_IDS }) continue
+            val title = (if (mediaType == "movie") item.title else item.name)?.trim().orEmpty()
+            if (title.isEmpty()) continue
+            val dedupKey = "$mediaType:${title.lowercase()}"
+            if (!seen.add(dedupKey)) continue
+            val year = (if (mediaType == "movie") item.releaseDate else item.firstAirDate)
+                ?.take(4)
+                ?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+            val typeLabel = if (mediaType == "movie") "Filme" else "Série"
+            val subtitle = if (year != null) "$typeLabel • $year" else typeLabel
+            out += SearchSuggestion(
+                title = title,
+                subtitle = subtitle,
+                mediaType = mediaType,
+                fromHistory = false,
+            )
+        }
+        return out
+    }
+
+    private val KIDS_ALLOWED_TMDB_GENRE_IDS = setOf(16, 10751, 10762)
 
     private suspend fun imdbToTmdb(imdbId: String, mediaType: String, apiKey: String): String? {
         val normalizedType = normalizeMediaType(mediaType)
@@ -153,4 +240,20 @@ private data class TmdbExternalResult(
 @Serializable
 private data class TmdbExternalIdsResponse(
     @SerialName("imdb_id") val imdbId: String? = null,
+)
+
+@Serializable
+private data class TmdbMultiSearchResponse(
+    val results: List<TmdbMultiSearchItem> = emptyList(),
+)
+
+@Serializable
+private data class TmdbMultiSearchItem(
+    @SerialName("media_type") val mediaType: String = "",
+    val title: String? = null,
+    val name: String? = null,
+    @SerialName("release_date") val releaseDate: String? = null,
+    @SerialName("first_air_date") val firstAirDate: String? = null,
+    val adult: Boolean = false,
+    @SerialName("genre_ids") val genreIds: List<Int> = emptyList(),
 )

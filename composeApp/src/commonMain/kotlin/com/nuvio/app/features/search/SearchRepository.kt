@@ -28,6 +28,7 @@ import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.filterReleasedItems
 import com.nuvio.app.core.poster.withCustomPosterUrls
+import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,9 +74,12 @@ object SearchRepository {
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
     private val _discoverUiState = MutableStateFlow(DiscoverUiState())
     val discoverUiState: StateFlow<DiscoverUiState> = _discoverUiState.asStateFlow()
+    private val _suggestions = MutableStateFlow<List<SearchSuggestion>>(emptyList())
+    val suggestions: StateFlow<List<SearchSuggestion>> = _suggestions.asStateFlow()
 
     private var activeJob: Job? = null
     private var activeDiscoverJob: Job? = null
+    private var activeSuggestionsJob: Job? = null
     private var lastRequestKey: String? = null
     private var discoverSources: List<DiscoverCatalogOption> = emptyList()
     private var lastDiscoverRequestKey: DiscoverRequestKey? = null
@@ -250,20 +254,61 @@ object SearchRepository {
         }
     }
 
+    fun fetchSuggestions(
+        query: String,
+        recentSearches: List<String>,
+    ) {
+        val clean = query.trim()
+        activeSuggestionsJob?.cancel()
+        if (clean.length < 2) {
+            _suggestions.value = emptyList()
+            return
+        }
+        // Mostra imediatamente sugestões compatíveis do histórico recente (0ms)
+        val localImmediate = buildMergedSearchSuggestions(
+            query = clean,
+            recentSearches = recentSearches,
+            remoteSuggestions = emptyList(),
+        )
+        _suggestions.value = localImmediate
+
+        activeSuggestionsJob = scope.launch {
+            val remote = runCatching {
+                TmdbService.fetchSearchSuggestions(query = clean, limit = 6)
+            }.getOrDefault(emptyList())
+            _suggestions.value = buildMergedSearchSuggestions(
+                query = clean,
+                recentSearches = recentSearches,
+                remoteSuggestions = remote,
+                limit = 6,
+            )
+        }
+    }
+
+    fun clearSuggestions() {
+        activeSuggestionsJob?.cancel()
+        activeSuggestionsJob = null
+        _suggestions.value = emptyList()
+    }
+
     fun clear() {
         activeJob?.cancel()
+        activeSuggestionsJob?.cancel()
         lastRequestKey = null
         _uiState.value = SearchUiState()
+        _suggestions.value = emptyList()
     }
 
     fun reset() {
         activeJob?.cancel()
         activeDiscoverJob?.cancel()
+        activeSuggestionsJob?.cancel()
         lastRequestKey = null
         discoverSources = emptyList()
         lastDiscoverRequestKey = null
         _uiState.value = SearchUiState()
         _discoverUiState.value = DiscoverUiState()
+        _suggestions.value = emptyList()
     }
 
     fun refreshDiscover(
