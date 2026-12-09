@@ -45,6 +45,7 @@ import com.nuvio.app.bestcine.cast.BestCineCastDialog
 import com.nuvio.app.bestcine.cast.BestCineCastEpisodeRef
 import com.nuvio.app.bestcine.cast.BestCineCastMedia
 import com.nuvio.app.bestcine.cast.BestCineCastPlayerLockOverlay
+import com.nuvio.app.bestcine.cast.BestCineCastResumeHelper
 import com.nuvio.app.bestcine.cast.BestCineCastSeriesContext
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
@@ -58,6 +59,7 @@ import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.isSelectableForPlayback
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.features.autosync.AutoSyncSyncedSubtitle
@@ -2206,15 +2208,44 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMsProvider: 
         visible = showCastDialog,
         media = if (showCastDialog) {
             castUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                val savedProgress = WatchProgressRepository.progressForVideo(
+                    videoId = activeVideoId ?: parentMetaId,
+                    parentMetaId = parentMetaId,
+                    seasonNumber = activeSeasonNumber,
+                    episodeNumber = activeEpisodeNumber,
+                )
+                val resolvedDurationMs = playbackSnapshot.durationMs.takeIf { it > 0L }
+                    ?: savedProgress?.durationMs?.takeIf { it > 0L }
+                    ?: 0L
+                val resolvedStartPositionMs = BestCineCastResumeHelper.resolveInitialCastPositionMs(
+                    displayedPositionMs = displayedPositionMsProvider(),
+                    activeInitialPositionMs = activeInitialPositionMs,
+                    savedEntryPositionMs = savedProgress?.lastPositionMs ?: 0L,
+                    savedEntryDurationMs = savedProgress?.durationMs ?: 0L,
+                    savedEntryCompleted = savedProgress?.isEffectivelyCompleted == true,
+                    knownDurationMs = resolvedDurationMs,
+                )
+                val resolvedStartFraction = if (resolvedStartPositionMs > 0L) {
+                    null
+                } else {
+                    activeInitialProgressFraction
+                        ?: savedProgress
+                            ?.takeIf { !it.isEffectivelyCompleted }
+                            ?.normalizedProgressPercent
+                            ?.takeIf { it > 0f }
+                            ?.div(100f)
+                }
                 BestCineCastMedia(
                     title = castTitle.ifBlank { "BestCine" },
                     url = url,
                     headers = activeSourceHeaders,
                     contentType = activeStreamType?.takeIf { it.isNotBlank() } ?: "video/mp4",
                     isLive = false,
-                    startPositionMs = displayedPositionMsProvider(),
-                    durationMs = playbackSnapshot.durationMs,
+                    startPositionMs = resolvedStartPositionMs,
+                    startProgressFraction = resolvedStartFraction,
+                    durationMs = resolvedDurationMs,
                     isP2pSource = activeTorrentInfoHash != null,
+                    playbackSession = playbackSession,
                     seriesContext = castSeriesContext,
                 )
             }

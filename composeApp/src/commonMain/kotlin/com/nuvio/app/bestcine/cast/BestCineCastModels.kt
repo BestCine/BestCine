@@ -77,8 +77,10 @@ data class BestCineCastMedia(
     val contentType: String = "video/mp4",
     val isLive: Boolean = false,
     val startPositionMs: Long = 0L,
+    val startProgressFraction: Float? = null,
     val durationMs: Long = 0L,
     val isP2pSource: Boolean = false,
+    val playbackSession: WatchProgressPlaybackSession? = null,
     val seriesContext: BestCineCastSeriesContext? = null,
 )
 

@@ -20,6 +20,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,9 +90,11 @@ object BestCineCastController {
 
     private var scanJob: Job? = null
     private var positionPollJob: Job? = null
+    private var resumeSeekJob: Job? = null
     private var nextEpisodeJob: Job? = null
     private var lastKnownPositionSec: Int = 0
     private var lastSeekTimestampMs: Long = 0L
+    private var lastProgressSaveTimestampMs: Long = 0L
     private val rememberedLocations = linkedSetOf<String>()
 
     fun isCastingP2p(): Boolean {
@@ -259,6 +262,8 @@ object BestCineCastController {
         }
 
     fun castMedia(device: BestCineCastDevice, media: BestCineCastMedia) {
+        resumeSeekJob?.cancel()
+        resumeSeekJob = null
         nextEpisodeJob?.cancel()
         nextEpisodeJob = null
         scope.launch {
@@ -436,22 +441,22 @@ object BestCineCastController {
                     )
                 }
 
-                lastKnownPositionSec = (media.startPositionMs / 1000L).toInt().coerceAtLeast(0)
                 val initialDurationSec = (media.durationMs / 1000L).toInt().coerceAtLeast(0)
-                if (!media.isLive && lastKnownPositionSec >= 5) {
-                    delay(1200L)
-                    runCatching {
-                        sendAvTransportAction(
-                            controlUrl = device.avTransportControlUrl,
-                            action = "Seek",
-                            bodyXml = """
-                                <InstanceID>0</InstanceID>
-                                <Unit>REL_TIME</Unit>
-                                <Target>${formatDlnaTime(lastKnownPositionSec)}</Target>
-                            """.trimIndent(),
-                        )
-                    }
+                val initialResumeTargetSec = if (!media.isLive) {
+                    BestCineCastResumeHelper.resolveResumeTargetSeconds(
+                        startPositionMs = media.startPositionMs,
+                        startProgressFraction = media.startProgressFraction,
+                        knownDurationSec = initialDurationSec,
+                    )
+                } else {
+                    0
                 }
+                val needsInitialResumeSeek = !media.isLive &&
+                    (initialResumeTargetSec >= BestCineCastResumeHelper.MIN_RESUME_SEC ||
+                        (media.startProgressFraction != null && media.startProgressFraction > 0f))
+
+                lastKnownPositionSec = initialResumeTargetSec
+                lastProgressSaveTimestampMs = bestCineCurrentTimeMillis()
 
                 val currentVol = device.renderingControlUrl?.let { fetchCurrentVolume(it) } ?: 50
                 val initialTvPos = if (!media.isLive) {
@@ -469,19 +474,32 @@ object BestCineCastController {
                         volumePercent = currentVol,
                         positionSec = resolvedPositionSec,
                         durationSec = resolvedDurationSec,
-                        statusMessage = "Transmitindo para ${device.friendlyName}",
+                        statusMessage = if (needsInitialResumeSeek && initialResumeTargetSec >= BestCineCastResumeHelper.MIN_RESUME_SEC) {
+                            "Retomando em ${formatDlnaTime(initialResumeTargetSec)}..."
+                        } else {
+                            "Transmitindo para ${device.friendlyName}"
+                        },
                         errorMessage = null,
                     )
                 }
                 if (!media.isLive) {
                     startPositionPolling(device, media, resolvedDurationSec)
+                    if (needsInitialResumeSeek) {
+                        launchInitialResumeSeek(device, media, resolvedDurationSec)
+                    } else {
+                        resumeSeekJob?.cancel()
+                        resumeSeekJob = null
+                    }
                 } else {
-                    positionPollJob?.cancel()
-                    positionPollJob = null
+                    resumeSeekJob?.cancel()
+                    resumeSeekJob = null
+                    startLiveTransportMonitoring(device, media)
                 }
                 true
             }.getOrElse { error ->
                 log.w(error) { "Erro ao transmitir para ${device.friendlyName}" }
+                resumeSeekJob?.cancel()
+                resumeSeekJob = null
                 positionPollJob?.cancel()
                 positionPollJob = null
                 BestCineCastPlatform.stopLocalStreamProxy()
@@ -544,6 +562,8 @@ object BestCineCastController {
     fun togglePlayPause() {
         val current = _state.value
         val device = current.activeDevice ?: return
+        resumeSeekJob?.cancel()
+        resumeSeekJob = null
         val nextPlaying = !current.isPlayingOnTv
         scope.launch {
             val action = if (nextPlaying) "Play" else "Pause"
@@ -572,6 +592,8 @@ object BestCineCastController {
         val current = _state.value
         val device = current.activeDevice ?: return
         if (current.activeMedia?.isLive == true) return
+        resumeSeekJob?.cancel()
+        resumeSeekJob = null
         val maxDur = current.durationSec
         val clamped = if (maxDur > 0) targetSec.coerceIn(0, maxDur) else targetSec.coerceAtLeast(0)
         lastKnownPositionSec = clamped
@@ -616,6 +638,47 @@ object BestCineCastController {
         }
     }
 
+    private fun startLiveTransportMonitoring(
+        device: BestCineCastDevice,
+        media: BestCineCastMedia,
+    ) {
+        positionPollJob?.cancel()
+        positionPollJob = scope.launch {
+            val startedAtMs = bestCineCurrentTimeMillis()
+            val monitor = BestCineCastPlaybackMonitor(isLive = true, startedAtMs = startedAtMs)
+            while (true) {
+                delay(2000L)
+                val cur = _state.value
+                if (cur.activeDevice?.id != device.id ||
+                    cur.activeMedia?.url != media.url ||
+                    !cur.activeMedia.isLive
+                ) {
+                    break
+                }
+                val transportInfo = fetchTransportInfo(device.avTransportControlUrl)
+                when (val outcome = monitor.onSample(transport = transportInfo, nowMs = bestCineCurrentTimeMillis())) {
+                    DlnaMonitorOutcome.KeepPlaying -> Unit
+                    is DlnaMonitorOutcome.PlaybackFailed -> {
+                        log.w { "DLNA Ao Vivo falhou na TV (${device.friendlyName}): state=${transportInfo?.state} status=${transportInfo?.status}" }
+                        stopCastingInternal(
+                            preserveError = outcome.reason,
+                            sendStopToTv = false,
+                        )
+                        break
+                    }
+                    is DlnaMonitorOutcome.PlaybackEnded -> {
+                        log.i { "DLNA Ao Vivo encerrado na TV (${device.friendlyName}): state=${transportInfo?.state}" }
+                        stopCastingInternal(
+                            preserveStatus = outcome.statusMessage,
+                            sendStopToTv = false,
+                        )
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     private fun startPositionPolling(
         device: BestCineCastDevice,
         media: BestCineCastMedia,
@@ -623,8 +686,11 @@ object BestCineCastController {
     ) {
         positionPollJob?.cancel()
         positionPollJob = scope.launch {
+            val startedAtMs = bestCineCurrentTimeMillis()
             val detector = BestCineCastCompletionDetector(initialDurationSec = fallbackDurationSec)
+            val playbackMonitor = BestCineCastPlaybackMonitor(isLive = false, startedAtMs = startedAtMs)
             var preloadedNextVideoId: String? = null
+            var pollCount = 0
             while (true) {
                 delay(1500L)
                 val cur = _state.value
@@ -634,17 +700,23 @@ object BestCineCastController {
                 ) {
                     break
                 }
-                val info = fetchPositionInfo(device.avTransportControlUrl) ?: continue
-                val sinceSeekMs = bestCineCurrentTimeMillis() - lastSeekTimestampMs
+                pollCount++
+                val nowMs = bestCineCurrentTimeMillis()
+                val info = fetchPositionInfo(device.avTransportControlUrl)
+                val sinceSeekMs = nowMs - lastSeekTimestampMs
                 val bestDuration = when {
-                    info.durationSec > 0 -> info.durationSec
+                    info != null && info.durationSec > 0 -> info.durationSec
                     cur.durationSec > 0 -> cur.durationSec
                     else -> fallbackDurationSec
                 }
-                val clampedPos = if (bestDuration > 0) info.positionSec.coerceIn(0, bestDuration) else info.positionSec.coerceAtLeast(0)
+                val clampedPos = if (info != null) {
+                    if (bestDuration > 0) info.positionSec.coerceIn(0, bestDuration) else info.positionSec.coerceAtLeast(0)
+                } else {
+                    cur.positionSec
+                }
 
                 // Evita "pulo pra trás" durante ~2s logo após o usuário soltar o slider
-                if (sinceSeekMs >= 2000L) {
+                if (info != null && sinceSeekMs >= 2000L) {
                     lastKnownPositionSec = clampedPos
                     _state.update {
                         if (it.activeDevice?.id != device.id || it.activeMedia?.url != media.url) it
@@ -653,11 +725,26 @@ object BestCineCastController {
                             durationSec = bestDuration,
                         )
                     }
+                    // Salva progresso periodicamente (~30s) para Filmes e Séries no Continuar assistindo
+                    if (cur.isPlayingOnTv &&
+                        clampedPos >= 15 &&
+                        bestDuration >= 60 &&
+                        nowMs - lastProgressSaveTimestampMs >= 30_000L
+                    ) {
+                        lastProgressSaveTimestampMs = nowMs
+                        recordCastProgress(
+                            media = media,
+                            positionSec = clampedPos,
+                            durationSec = bestDuration,
+                            markCompleted = clampedPos >= (bestDuration * 0.95).toInt(),
+                        )
+                    }
                 }
 
                 val seriesCtx = media.seriesContext
                 val nextEp = seriesCtx?.nextEpisode
-                if (seriesCtx != null && nextEp != null && cur.autoPlayNextEpisode && !cur.isLoadingNextEpisode) {
+                val autoNextEligible = seriesCtx != null && nextEp != null && cur.autoPlayNextEpisode && !cur.isLoadingNextEpisode
+                if (autoNextEligible && info != null) {
                     // Pré-carrega streams do próximo episódio ~25s antes do fim para troca rápida
                     val remainingSec = if (bestDuration > 0) bestDuration - clampedPos else Int.MAX_VALUE
                     if (bestDuration >= BestCineCastCompletionDetector.MIN_VALID_DURATION_SEC &&
@@ -674,17 +761,29 @@ object BestCineCastController {
                             )
                         }
                     }
+                }
 
-                    val transportState = if (detector.shouldQueryTransportState(info.positionSec, bestDuration)) {
-                        fetchTransportState(device.avTransportControlUrl)
-                    } else {
-                        null
-                    }
+                val elapsedSinceStartMs = (nowMs - startedAtMs).coerceAtLeast(0L)
+                val needsAutoNextTransport = autoNextEligible && info != null &&
+                    detector.shouldQueryTransportState(info.positionSec, bestDuration)
+                // Nos primeiros 25s (onde ocorre rejeição de codec/formato) ou quando GetPositionInfo falhar,
+                // consulta GetTransportInfo a cada ciclo; depois consulta a cada 3 ciclos (~4,5s).
+                val shouldQueryTransport = needsAutoNextTransport ||
+                    elapsedSinceStartMs < 25_000L ||
+                    info == null ||
+                    (pollCount % 3 == 0)
 
+                val transportInfo = if (shouldQueryTransport) {
+                    fetchTransportInfo(device.avTransportControlUrl)
+                } else {
+                    null
+                }
+
+                if (autoNextEligible && info != null) {
                     val episodeFinished = detector.onPoll(
                         positionSec = info.positionSec,
                         durationSec = bestDuration,
-                        transportState = transportState,
+                        transportState = transportInfo?.state,
                         isPlayingFlag = cur.isPlayingOnTv,
                         withinSeekGracePeriod = sinceSeekMs < 3000L,
                     )
@@ -694,7 +793,185 @@ object BestCineCastController {
                         break
                     }
                 }
+
+                if (transportInfo != null && !cur.isLoadingNextEpisode) {
+                    when (
+                        val outcome = playbackMonitor.onSample(
+                            transport = transportInfo,
+                            nowMs = nowMs,
+                            positionSec = clampedPos,
+                            durationSec = bestDuration,
+                            withinSeekGracePeriod = sinceSeekMs < 3000L,
+                        )
+                    ) {
+                        DlnaMonitorOutcome.KeepPlaying -> Unit
+                        is DlnaMonitorOutcome.PlaybackFailed -> {
+                            log.w { "DLNA VOD falhou na TV (${device.friendlyName}): state=${transportInfo.state} status=${transportInfo.status}" }
+                            stopCastingInternal(
+                                preserveError = outcome.reason,
+                                sendStopToTv = false,
+                            )
+                            break
+                        }
+                        is DlnaMonitorOutcome.PlaybackEnded -> {
+                            log.i { "DLNA VOD encerrado na TV (${device.friendlyName}): completed=${outcome.completed} state=${transportInfo.state}" }
+                            stopCastingInternal(
+                                preserveStatus = outcome.statusMessage,
+                                sendStopToTv = false,
+                                forceMarkCompleted = outcome.completed,
+                            )
+                            break
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    private fun launchInitialResumeSeek(
+        device: BestCineCastDevice,
+        media: BestCineCastMedia,
+        initialKnownDurationSec: Int,
+    ) {
+        resumeSeekJob?.cancel()
+        resumeSeekJob = scope.launch {
+            val startedAtMs = bestCineCurrentTimeMillis()
+            val maxWaitMs = 12_000L
+            var bestDurationSec = initialKnownDurationSec
+            var tvReady = false
+            var lastTvPosSec = 0
+
+            fun isStillSameSession(): Boolean {
+                val cur = _state.value
+                return cur.activeDevice?.id == device.id &&
+                    cur.activeMedia?.url == media.url &&
+                    !cur.isConnecting &&
+                    !cur.isLoadingNextEpisode &&
+                    cur.isPlayingOnTv
+            }
+
+            fun restoreNormalStatus() {
+                _state.update { cur ->
+                    if (cur.activeDevice?.id == device.id && cur.activeMedia?.url == media.url) {
+                        cur.copy(statusMessage = "Transmitindo para ${device.friendlyName}")
+                    } else {
+                        cur
+                    }
+                }
+            }
+
+            // 1. Aguarda a TV sair de TRANSITIONING e confirmar estado PLAYING antes do Seek
+            while (bestCineCurrentTimeMillis() - startedAtMs < maxWaitMs) {
+                if (!isStillSameSession()) return@launch
+                val transportState = fetchTransportState(device.avTransportControlUrl)
+                val tvInfo = fetchPositionInfo(device.avTransportControlUrl)
+                if (tvInfo != null) {
+                    if (tvInfo.durationSec > 0) bestDurationSec = tvInfo.durationSec
+                    lastTvPosSec = tvInfo.positionSec
+                }
+                val curDur = _state.value.durationSec
+                if (curDur > bestDurationSec) bestDurationSec = curDur
+
+                val ready = BestCineCastResumeHelper.isTvReadyForInitialSeek(
+                    transportState = transportState,
+                    positionSec = lastTvPosSec,
+                    durationSec = bestDurationSec,
+                )
+                val needsDurationForFraction = media.startPositionMs < BestCineCastResumeHelper.MIN_RESUME_SEC * 1000L &&
+                    media.startProgressFraction != null &&
+                    bestDurationSec < 60
+                if (ready && !needsDurationForFraction) {
+                    tvReady = true
+                    break
+                }
+                delay(700L)
+            }
+
+            if (!isStillSameSession()) return@launch
+            val targetSec = BestCineCastResumeHelper.resolveResumeTargetSeconds(
+                startPositionMs = media.startPositionMs,
+                startProgressFraction = media.startProgressFraction,
+                knownDurationSec = bestDurationSec,
+            )
+            if (targetSec < BestCineCastResumeHelper.MIN_RESUME_SEC) {
+                restoreNormalStatus()
+                return@launch
+            }
+            if (!tvReady && lastTvPosSec == 0 && bestDurationSec == 0) {
+                log.i { "DLNA resume: TV não confirmou estado PLAYING a tempo; tentando Seek único seguro em ${formatDlnaTime(targetSec)}" }
+            }
+
+            // Se a TV já estiver perto do alvo por algum motivo, não precisa buscar de novo
+            if (BestCineCastResumeHelper.hasTvLandedNearTarget(lastTvPosSec, targetSec)) {
+                restoreNormalStatus()
+                return@launch
+            }
+
+            // 2. Até 3 tentativas seguras de Seek com confirmação de posição real na TV
+            val retryDelaysMs = longArrayOf(1500L, 2000L, 2500L)
+            for (attempt in retryDelaysMs.indices) {
+                if (!isStillSameSession()) return@launch
+                _state.update { cur ->
+                    if (cur.activeDevice?.id == device.id && cur.activeMedia?.url == media.url) {
+                        cur.copy(statusMessage = "Retomando em ${formatDlnaTime(targetSec)}...")
+                    } else {
+                        cur
+                    }
+                }
+                val result = sendAvTransportAction(
+                    controlUrl = device.avTransportControlUrl,
+                    action = "Seek",
+                    bodyXml = """
+                        <InstanceID>0</InstanceID>
+                        <Unit>REL_TIME</Unit>
+                        <Target>${formatDlnaTime(targetSec)}</Target>
+                    """.trimIndent(),
+                )
+                if (result.ok) {
+                    lastKnownPositionSec = targetSec
+                    lastSeekTimestampMs = bestCineCurrentTimeMillis()
+                    _state.update { cur ->
+                        if (cur.activeDevice?.id == device.id && cur.activeMedia?.url == media.url) {
+                            cur.copy(
+                                positionSec = targetSec,
+                                durationSec = if (bestDurationSec > cur.durationSec) bestDurationSec else cur.durationSec,
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                } else {
+                    log.w { "DLNA resume Seek tentativa ${attempt + 1} falhou (${result.diagnosticSummary()})" }
+                }
+
+                delay(retryDelaysMs[attempt])
+                if (!isStillSameSession()) return@launch
+
+                val verify = fetchPositionInfo(device.avTransportControlUrl)
+                if (verify != null) {
+                    if (verify.durationSec > 0) bestDurationSec = verify.durationSec
+                    if (BestCineCastResumeHelper.hasTvLandedNearTarget(verify.positionSec, targetSec)) {
+                        log.i { "DLNA resume confirmado em ${formatDlnaTime(verify.positionSec)} (alvo ${formatDlnaTime(targetSec)}) na tentativa ${attempt + 1}" }
+                        lastKnownPositionSec = verify.positionSec
+                        _state.update { cur ->
+                            if (cur.activeDevice?.id == device.id && cur.activeMedia?.url == media.url) {
+                                cur.copy(
+                                    positionSec = verify.positionSec,
+                                    durationSec = if (bestDurationSec > cur.durationSec) bestDurationSec else cur.durationSec,
+                                    statusMessage = "Transmitindo para ${device.friendlyName}",
+                                )
+                            } else {
+                                cur
+                            }
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            // Fail-safe: se a TV/fonte não aceitar Seek, mantém reprodução normal sem erro
+            log.i { "DLNA resume não confirmado após tentativas; seguindo reprodução normal sem interromper a TV." }
+            restoreNormalStatus()
         }
     }
 
@@ -706,6 +983,8 @@ object BestCineCastController {
         val seriesCtx = media.seriesContext ?: return
         val nextEp = seriesCtx.nextEpisode ?: return
 
+        resumeSeekJob?.cancel()
+        resumeSeekJob = null
         nextEpisodeJob?.cancel()
         nextEpisodeJob = scope.launch {
             // Salva progresso do episódio atual antes de trocar
@@ -888,8 +1167,10 @@ object BestCineCastController {
                 contentType = candidate.streamType?.takeIf { it.isNotBlank() } ?: "video/mp4",
                 isLive = false,
                 startPositionMs = 0L,
+                startProgressFraction = null,
                 durationMs = 0L,
                 isP2pSource = isNextP2p,
+                playbackSession = updatedSessionTemplate,
                 seriesContext = nextSeriesCtx,
             )
 
@@ -973,7 +1254,7 @@ object BestCineCastController {
         durationSec: Int,
         markCompleted: Boolean,
     ) {
-        val session = media.seriesContext?.playbackSessionTemplate ?: return
+        val session = media.playbackSession ?: media.seriesContext?.playbackSessionTemplate ?: return
         if (!markCompleted && (positionSec < 15 || durationSec < 60)) return
         val durMs = (durationSec.coerceAtLeast(1) * 1000L)
         val posMs = if (markCompleted) durMs else (positionSec.coerceAtLeast(0) * 1000L).coerceAtMost(durMs)
@@ -1014,6 +1295,8 @@ object BestCineCastController {
     }
 
     fun stopCasting() {
+        resumeSeekJob?.cancel()
+        resumeSeekJob = null
         nextEpisodeJob?.cancel()
         nextEpisodeJob = null
         scope.launch {
@@ -1024,22 +1307,28 @@ object BestCineCastController {
     private suspend fun stopCastingInternal(
         preserveError: String? = null,
         preserveStatus: String? = null,
+        sendStopToTv: Boolean = true,
+        forceMarkCompleted: Boolean = false,
     ) {
         val snapshot = _state.value
         val device = snapshot.activeDevice
         val media = snapshot.activeMedia
-        positionPollJob?.cancel()
+        val currentJob = coroutineContext[Job]
+        if (resumeSeekJob !== currentJob) resumeSeekJob?.cancel()
+        resumeSeekJob = null
+        if (positionPollJob !== currentJob) positionPollJob?.cancel()
         positionPollJob = null
         if (media != null && !media.isLive) {
             recordCastProgress(
                 media = media,
                 positionSec = snapshot.positionSec,
                 durationSec = snapshot.durationSec,
-                markCompleted = snapshot.durationSec >= BestCineCastCompletionDetector.MIN_VALID_DURATION_SEC &&
-                    snapshot.positionSec >= (snapshot.durationSec * 0.95).toInt(),
+                markCompleted = forceMarkCompleted ||
+                    (snapshot.durationSec >= BestCineCastCompletionDetector.MIN_VALID_DURATION_SEC &&
+                        snapshot.positionSec >= (snapshot.durationSec * 0.95).toInt()),
             )
         }
-        if (device != null) {
+        if (device != null && sendStopToTv) {
             runCatching {
                 sendAvTransportAction(
                     controlUrl = device.avTransportControlUrl,
@@ -1167,7 +1456,7 @@ object BestCineCastController {
         TvPositionInfo(positionSec = posSec.coerceAtLeast(0), durationSec = durSec.coerceAtLeast(0))
     }.getOrNull()
 
-    private suspend fun fetchTransportState(controlUrl: String): String? = runCatching {
+    private suspend fun fetchTransportInfo(controlUrl: String): DlnaTransportInfo? = runCatching {
         val envelope = """
             <?xml version="1.0" encoding="utf-8"?>
             <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
@@ -1184,8 +1473,15 @@ object BestCineCastController {
             setBody(envelope)
         }
         if (!resp.status.isSuccess()) return@runCatching null
-        extractXmlTag(resp.bodyAsText(), "CurrentTransportState")?.trim()?.takeIf { it.isNotEmpty() }
+        val xml = resp.bodyAsText()
+        val state = extractXmlTag(xml, "CurrentTransportState")?.trim()?.takeIf { it.isNotEmpty() }
+        val status = extractXmlTag(xml, "CurrentTransportStatus")?.trim()?.takeIf { it.isNotEmpty() }
+        if (state == null && status == null) return@runCatching null
+        DlnaTransportInfo(state = state, status = status)
     }.getOrNull()
+
+    private suspend fun fetchTransportState(controlUrl: String): String? =
+        fetchTransportInfo(controlUrl)?.state
 
     private suspend fun fetchCurrentVolume(controlUrl: String): Int? = runCatching {
         val envelope = """
