@@ -32,7 +32,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private const val BASE_URL = "https://api.trakt.tv"
-private const val WATCHLIST_KEY = "trakt:watchlist"
+internal const val TRAKT_WATCHLIST_KEY = "trakt:watchlist"
+private const val WATCHLIST_KEY = TRAKT_WATCHLIST_KEY
 private const val PERSONAL_LIST_PREFIX = "trakt:list:"
 private const val LIST_FETCH_CONCURRENCY = 3
 private const val TRAKT_PAGE_LIMIT = 1_000
@@ -104,6 +105,15 @@ object TraktLibraryRepository {
     }
 
     fun currentListTabs(): List<TraktListTab> = _uiState.value.listTabs
+
+    internal fun defaultWatchlistTab(): TraktListTab =
+        TraktListTab(
+            key = WATCHLIST_KEY,
+            title = runCatching { localizedString(Res.string.trakt_watchlist) }.getOrDefault("Watchlist"),
+            type = TraktListType.WATCHLIST,
+            sortBy = "rank",
+            sortHow = "asc",
+        )
 
     fun isInAnyList(itemId: String, itemType: String): Boolean {
         val key = contentKey(itemId, itemType)
@@ -208,9 +218,19 @@ object TraktLibraryRepository {
         ensureLoaded()
         if (TraktAuthRepository.isAuthenticated.value) {
             ensureFresh()
+            if (_uiState.value.listTabs.isEmpty()) {
+                runCatching { preloadListTabs() }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        log.w { "Failed to preload Trakt list tabs before membership lookup: ${error.message}" }
+                    }
+            }
+        }
+        val effectiveTabs = _uiState.value.listTabs.ifEmpty {
+            if (TraktAuthRepository.isAuthenticated.value) listOf(defaultWatchlistTab()) else emptyList()
         }
         val itemMembership = _uiState.value.membershipByContent[contentKey(item.id, item.type)].orEmpty()
-        val map = _uiState.value.listTabs.associate { tab ->
+        val map = effectiveTabs.associate { tab ->
             tab.key to itemMembership.contains(tab.key)
         }
         return TraktMembershipSnapshot(listMembership = map)
@@ -218,8 +238,19 @@ object TraktLibraryRepository {
 
     suspend fun applyMembershipChanges(item: LibraryItem, changes: TraktMembershipChanges) {
         ensureLoaded()
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
+        val headers = TraktAuthRepository.authorizedHeaders()
+            ?: throw IllegalStateException(localizedString(Res.string.trakt_error_authorization_expired))
         ensureFresh()
+        if (_uiState.value.listTabs.isEmpty()) {
+            runCatching { preloadListTabs() }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    log.w { "Failed to preload Trakt list tabs before mutation: ${error.message}" }
+                }
+        }
+        if (_uiState.value.listTabs.isEmpty()) {
+            _uiState.value = _uiState.value.copy(listTabs = listOf(defaultWatchlistTab()))
+        }
 
         val current = getMembershipSnapshot(item).listMembership
         val desired = changes.desiredMembership
@@ -254,6 +285,8 @@ object TraktLibraryRepository {
                     }
                 }
             }
+            persistSnapshot(_uiState.value)
+            lastRefreshAtMs = 0L
         } catch (error: Throwable) {
             _uiState.value = previousState
             throw error

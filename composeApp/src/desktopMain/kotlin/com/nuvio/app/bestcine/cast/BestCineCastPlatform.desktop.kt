@@ -249,6 +249,9 @@ internal actual object BestCineCastPlatform {
     actual fun hasLocalProxyReceivedRequest(): Boolean =
         proxyServer?.hasReceivedRequest == true
 
+    actual fun lastLocalProxyActivityAtMs(): Long =
+        proxyServer?.lastActivityAtMs ?: 0L
+
     actual fun lastLocalProxyDiagnostic(): String? =
         proxyServer?.lastDiagnostic
 
@@ -314,8 +317,8 @@ private class LocalDlnaHttpProxy(
 ) {
     private val httpClient = OkHttpClient.Builder()
         .dns(BestCineDohDns)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(if (isLiveStream) 18 else 45, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(if (isLiveStream) 20 else 90, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -328,6 +331,14 @@ private class LocalDlnaHttpProxy(
     private val executor = Executors.newCachedThreadPool()
     private val receivedAnyRequest = AtomicBoolean(false)
     val hasReceivedRequest: Boolean get() = receivedAnyRequest.get()
+
+    @Volatile
+    var lastActivityAtMs: Long = 0L
+        private set
+
+    private fun markActivity() {
+        lastActivityAtMs = System.currentTimeMillis()
+    }
 
     @Volatile
     var lastDiagnostic: String? = null
@@ -367,6 +378,7 @@ private class LocalDlnaHttpProxy(
 
     private fun handleClient(client: Socket) {
         receivedAnyRequest.set(true)
+        markActivity()
         client.use { socket ->
             runCatching {
                 socket.tcpNoDelay = true
@@ -391,7 +403,20 @@ private class LocalDlnaHttpProxy(
             // Após ler os headers HTTP da TV, desativa soTimeout para suportar pausas longas
             runCatching { socket.soTimeout = 0 }
 
-            val out = BufferedOutputStream(socket.getOutputStream(), 32 * 1024)
+            val rawOut = socket.getOutputStream()
+            val trackingOut = object : OutputStream() {
+                override fun write(b: Int) {
+                    rawOut.write(b)
+                    markActivity()
+                }
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    rawOut.write(b, off, len)
+                    if (len > 0) markActivity()
+                }
+                override fun flush() { rawOut.flush() }
+                override fun close() { rawOut.close() }
+            }
+            val out = BufferedOutputStream(trackingOut, 32 * 1024)
             val dlnaOp = if (isLiveStream) "00" else "01"
             val dlnaFeatures = "DLNA.ORG_OP=$dlnaOp;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
 
@@ -474,6 +499,7 @@ private class LocalDlnaHttpProxy(
         var expectedLength = -1L
         var bytesSent = 0L
         var clientDisconnected = false
+        var upstreamReadError = false
 
         resp.use { r ->
             val statusCode = r.code
@@ -556,12 +582,14 @@ private class LocalDlnaHttpProxy(
                 val read = try {
                     input.read(buffer)
                 } catch (_: Throwable) {
+                    upstreamReadError = true
                     -1
                 }
                 if (read <= 0) break
                 try {
                     out.write(buffer, 0, read)
                     bytesSent += read
+                    if (read < buffer.size) out.flush()
                 } catch (_: Throwable) {
                     clientDisconnected = true
                     break
@@ -571,10 +599,18 @@ private class LocalDlnaHttpProxy(
         }
 
         // Reconexão transparente por Range: se a CDN/proxy derrubar a conexão após ~20-25 min
-        // ou durante uma pausa/oscilação antes do fim real do arquivo, retoma no mesmo byte
-        // mantendo o socket da TV 100% vivo e contínuo!
+        // ou durante uma pausa/oscilação antes do fim real do arquivo (ou em erro de leitura chunked),
+        // retoma no mesmo byte mantendo o socket da TV 100% vivo e contínuo!
         var resumeRetries = 0
-        while (running && !clientDisconnected && expectedLength > 0L && bytesSent < expectedLength && resumeRetries < 16) {
+        while (
+            running &&
+            !clientDisconnected &&
+            resumeRetries < 30 &&
+            (
+                (expectedLength > 0L && bytesSent < expectedLength) ||
+                    (expectedLength <= 0L && upstreamReadError && bytesSent > 0L)
+                )
+        ) {
             val nextOffset = startOffset + bytesSent
             val resumeRange = if (endOffset >= nextOffset) {
                 "bytes=$nextOffset-$endOffset"
@@ -584,8 +620,14 @@ private class LocalDlnaHttpProxy(
             val targetUrl = if (resumeRetries % 2 == 0) resumeUrl else defaultUrl
             lastDiagnostic = "VOD retomando em byte $nextOffset/$expectedLength (tentativa ${resumeRetries + 1})"
 
-            val resumed = openUpstreamWithRetry(targetUrl, rangeHeader = resumeRange, maxAttempts = 2)
-                ?: if (targetUrl != defaultUrl) openUpstreamWithRetry(defaultUrl, rangeHeader = resumeRange, maxAttempts = 2) else null
+            var resumed = openUpstreamWithRetry(targetUrl, rangeHeader = resumeRange, maxAttempts = 2)
+            if (resumed != null && resumed.code != 206 && !(resumed.code == 200 && nextOffset == 0L)) {
+                runCatching { resumed.close() }
+                resumed = null
+            }
+            if (resumed == null && targetUrl != defaultUrl) {
+                resumed = openUpstreamWithRetry(defaultUrl, rangeHeader = resumeRange, maxAttempts = 2)
+            }
 
             if (resumed == null) {
                 resumeRetries += 1
@@ -594,6 +636,7 @@ private class LocalDlnaHttpProxy(
             }
 
             var chunkBytes = 0L
+            upstreamReadError = false
             resumed.use { r ->
                 val body = r.body
                 val validResume = (r.code == 206) || (r.code == 200 && nextOffset == 0L)
@@ -604,12 +647,16 @@ private class LocalDlnaHttpProxy(
                 resumeUrl = r.request.url.toString()
                 val input = BufferedInputStream(body.byteStream(), 64 * 1024)
                 val buffer = ByteArray(32 * 1024)
-                while (running && bytesSent < expectedLength) {
-                    val remaining = expectedLength - bytesSent
-                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                while (running && (expectedLength <= 0L || bytesSent < expectedLength)) {
+                    val toRead = if (expectedLength > 0L) {
+                        minOf(buffer.size.toLong(), expectedLength - bytesSent).toInt()
+                    } else {
+                        buffer.size
+                    }
                     val read = try {
                         input.read(buffer, 0, toRead)
                     } catch (_: Throwable) {
+                        upstreamReadError = true
                         -1
                     }
                     if (read <= 0) break
@@ -617,6 +664,7 @@ private class LocalDlnaHttpProxy(
                         out.write(buffer, 0, read)
                         bytesSent += read
                         chunkBytes += read
+                        if (read < toRead) out.flush()
                     } catch (_: Throwable) {
                         clientDisconnected = true
                         break

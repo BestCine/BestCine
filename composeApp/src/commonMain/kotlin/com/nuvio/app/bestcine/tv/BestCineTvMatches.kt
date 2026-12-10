@@ -91,6 +91,9 @@ internal object BestCineTvMatchesParser {
     private val GENERIC_EPG_TITLE_REGEX = Regex(
         "^(ao\\s*vivo|programacao|sem\\s+informac|canal\\s+ao\\s+vivo|transmissao\\s+ao\\s+vivo|em\\s+breve)",
     )
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val F1_WORD_REGEX = Regex("\\bf1\\b")
+    private val UFC_EVENT_NUM_REGEX = Regex("\\bufc\\s+(\\d{2,4})\\b")
 
     private val TEAM_NOISE_WORDS = setOf(
         "fc", "sc", "ec", "ac", "cf", "cr", "ca", "cd", "se", "aa", "ad", "afc",
@@ -647,6 +650,191 @@ internal object BestCineTvMatchesParser {
         }
     }
 
+    private data class IndexedEpgLine(
+        val rawLine: String,
+        val normLine: String,
+        val isNowLine: Boolean,
+    )
+
+    private data class IndexedSportsEpgChannel(
+        val channel: BestCineTvChannel,
+        val lines: List<IndexedEpgLine>,
+    )
+
+    private data class IndexedMatchTokens(
+        val kickoffBrtMin: Int?,
+        val homeTokens: List<String>,
+        val awayTokens: List<String>,
+        val f1Keywords: List<String>,
+        val ufcFighterTokens: List<String>,
+        val ufcEventTag: String?,
+    )
+
+    private fun indexMatchTokens(match: BestCineSportsMatch): IndexedMatchTokens {
+        val kickoffBrtMin = if (match.kickoffMs > 0L) brtMinuteOfDay(match.kickoffMs) else null
+        val homeTokens = significantTeamTokens(match.home?.name.orEmpty())
+        val awayTokens = significantTeamTokens(match.away?.name.orEmpty())
+        val f1Keywords = if (match.sportCategory == BestCineSportCategory.AUTOMOBILISMO) {
+            significantTeamTokens("${match.title} ${match.league}")
+        } else {
+            emptyList()
+        }
+        val ufcFighterTokens = if (match.sportCategory == BestCineSportCategory.LUTAS) {
+            (homeTokens + awayTokens).distinct()
+        } else {
+            emptyList()
+        }
+        val ufcEventTag = if (match.sportCategory == BestCineSportCategory.LUTAS) {
+            UFC_EVENT_NUM_REGEX.find(foldPortugueseAccents(match.title).lowercase())
+                ?.groupValues?.getOrNull(1)
+                ?.let { "ufc $it" }
+        } else {
+            null
+        }
+        return IndexedMatchTokens(
+            kickoffBrtMin = kickoffBrtMin,
+            homeTokens = homeTokens,
+            awayTokens = awayTokens,
+            f1Keywords = f1Keywords,
+            ufcFighterTokens = ufcFighterTokens,
+            ufcEventTag = ufcEventTag,
+        )
+    }
+
+    private fun matchesIndexedEpgLineContent(
+        normLine: String,
+        match: BestCineSportsMatch,
+        tokens: IndexedMatchTokens,
+    ): Boolean {
+        if (match.sportCategory == BestCineSportCategory.AUTOMOBILISMO) {
+            val hasF1 = normLine.contains("formula 1") ||
+                F1_WORD_REGEX.containsMatchIn(normLine) ||
+                normLine.contains("grande premio")
+            if (!hasF1) return false
+            return tokens.f1Keywords.isEmpty() || tokens.f1Keywords.any { containsTokenBoundary(normLine, it) }
+        }
+        if (tokens.homeTokens.isNotEmpty() && tokens.awayTokens.isNotEmpty()) {
+            val hasHome = tokens.homeTokens.any { containsTokenBoundary(normLine, it) }
+            val hasAway = tokens.awayTokens.any { containsTokenBoundary(normLine, it) }
+            if (hasHome && hasAway) return true
+        }
+        if (match.sportCategory == BestCineSportCategory.LUTAS) {
+            val hasUfc = normLine.contains("ufc") || normLine.contains("mma")
+            if (hasUfc) {
+                if (tokens.ufcFighterTokens.any { containsTokenBoundary(normLine, it) }) return true
+                if (tokens.ufcEventTag != null && normLine.contains(tokens.ufcEventTag)) return true
+            }
+        }
+        return false
+    }
+
+    private fun hasMatchingIndexedEpgLine(
+        lines: List<IndexedEpgLine>,
+        match: BestCineSportsMatch,
+        tokens: IndexedMatchTokens,
+    ): Boolean {
+        for (entry in lines) {
+            if (!matchesIndexedEpgLineContent(entry.normLine, match, tokens)) continue
+            if (scoreEpgLineTime(entry.rawLine, entry.isNowLine, match.state, tokens.kickoffBrtMin) >= 0) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Filtra os jogos disponíveis pré-indexando os canais e linhas de EPG uma única vez,
+     * evitando dezenas de milhares de regex/normalizações repetidas por frame no Android.
+     * Mantém equivalência exata com `matches.filter { hasAvailableChannelForMatch(channels, it) }`.
+     */
+    fun filterAvailableMatches(
+        channels: List<BestCineTvChannel>,
+        matches: List<BestCineSportsMatch>,
+    ): List<BestCineSportsMatch> {
+        if (matches.isEmpty() || channels.isEmpty()) return matches
+
+        val byExactKey = HashMap<String, BestCineTvChannel>(channels.size * 2)
+        val keyedChannels = ArrayList<Pair<String, BestCineTvChannel>>(channels.size)
+        val sportsEpgEntries = ArrayList<IndexedSportsEpgChannel>(channels.size / 4)
+
+        for (ch in channels) {
+            val key = plainChannelKey(ch.name)
+            if (key.isNotEmpty()) {
+                if (!byExactKey.containsKey(key)) {
+                    byExactKey[key] = ch
+                }
+                keyedChannels += key to ch
+            }
+            if (ch.epgSummary.isNotBlank()) {
+                val normChannel = foldPortugueseAccents("${ch.group} ${ch.name}").lowercase()
+                if (!NON_SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(normChannel) &&
+                    SPORTS_CHANNEL_HINT_REGEX.containsMatchIn(normChannel)
+                ) {
+                    val lines = ch.epgSummary.lineSequence()
+                        .map(String::trim)
+                        .filter { line ->
+                            line.isNotEmpty() &&
+                                !line.startsWith("📺") &&
+                                !line.startsWith("Canal ao vivo", ignoreCase = true)
+                        }
+                        .mapNotNull { line ->
+                            val norm = foldPortugueseAccents(line).lowercase()
+                            if (REPLAY_EPG_REGEX.containsMatchIn(norm)) null
+                            else IndexedEpgLine(rawLine = line, normLine = norm, isNowLine = norm.contains("agora"))
+                        }
+                        .toList()
+                    if (lines.isNotEmpty()) {
+                        sportsEpgEntries += IndexedSportsEpgChannel(channel = ch, lines = lines)
+                    }
+                }
+            }
+        }
+
+        val broadcastCache = HashMap<String, BestCineTvChannel?>()
+        fun findIndexedBroadcast(broadcastName: String): BestCineTvChannel? {
+            if (broadcastName.isBlank()) return null
+            if (broadcastCache.containsKey(broadcastName)) return broadcastCache[broadcastName]
+
+            val inner = PAREN_INNER_REGEX.find(broadcastName)?.groupValues?.getOrNull(1)?.trim()
+            if (!inner.isNullOrEmpty()) {
+                findIndexedBroadcast(inner)?.let {
+                    broadcastCache[broadcastName] = it
+                    return it
+                }
+                val outer = PAREN_INNER_REGEX.replace(broadcastName, "").trim()
+                if (outer.isNotEmpty()) {
+                    findIndexedBroadcast(outer)?.let {
+                        broadcastCache[broadcastName] = it
+                        return it
+                    }
+                }
+            }
+
+            val wanted = plainChannelKey(broadcastName)
+            val resolved = if (wanted.isEmpty()) {
+                null
+            } else {
+                byExactKey[wanted] ?: keyedChannels.firstOrNull { (candKey, _) ->
+                    candKey.startsWith(wanted) &&
+                        CHANNEL_VARIANT_SUFFIX_REGEX.matches(candKey.removePrefix(wanted))
+                }?.second
+            }
+            broadcastCache[broadcastName] = resolved
+            return resolved
+        }
+
+        return matches.filter { match ->
+            val tokens = indexMatchTokens(match)
+            if (sportsEpgEntries.any { hasMatchingIndexedEpgLine(it.lines, match, tokens) }) {
+                return@filter true
+            }
+            match.broadcasts.any { broadcastName ->
+                val matched = findIndexedBroadcast(broadcastName) ?: return@any false
+                !auditBroadcastChannelAgainstEpg(matched, match).isConflictingNow
+            }
+        }
+    }
+
     fun auditBroadcastChannelAgainstEpg(
         channel: BestCineTvChannel?,
         match: BestCineSportsMatch,
@@ -781,7 +969,7 @@ internal object BestCineTvMatchesParser {
         match: BestCineSportsMatch,
     ): Boolean {
         if (match.sportCategory == BestCineSportCategory.AUTOMOBILISMO) {
-            val hasF1 = normLine.contains("formula 1") || Regex("\\bf1\\b").containsMatchIn(normLine) ||
+            val hasF1 = normLine.contains("formula 1") || F1_WORD_REGEX.containsMatchIn(normLine) ||
                 normLine.contains("grande premio")
             if (!hasF1) return false
             val keywords = significantTeamTokens("${match.title} ${match.league}")
@@ -804,7 +992,7 @@ internal object BestCineTvMatchesParser {
             if (hasUfc) {
                 val fighterTokens = (homeTokens + awayTokens).distinct()
                 if (fighterTokens.any { containsTokenBoundary(normLine, it) }) return true
-                val eventNum = Regex("\\bufc\\s+(\\d{2,4})\\b").find(foldPortugueseAccents(match.title).lowercase())
+                val eventNum = UFC_EVENT_NUM_REGEX.find(foldPortugueseAccents(match.title).lowercase())
                 if (eventNum != null && normLine.contains("ufc ${eventNum.groupValues[1]}")) return true
             }
         }
@@ -828,7 +1016,7 @@ internal object BestCineTvMatchesParser {
     private fun significantTeamTokens(teamName: String): List<String> {
         val folded = foldPortugueseAccents(teamName).lowercase().trim()
         if (folded.isEmpty()) return emptyList()
-        val cleaned = folded.replace(Regex("[^a-z0-9]+"), " ").trim()
+        val cleaned = folded.replace(NON_ALNUM_REGEX, " ").trim()
         val tokens = linkedSetOf<String>()
         if (cleaned.length >= 3) tokens += cleaned
         TEAM_EN_PT_ALIASES[cleaned]?.forEach { alias ->

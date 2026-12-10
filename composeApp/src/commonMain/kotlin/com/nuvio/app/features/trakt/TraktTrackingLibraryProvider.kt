@@ -34,9 +34,16 @@ object TraktTrackingLibraryProvider : TrackingLibraryProvider {
 
     override fun snapshot(): TrackingLibrarySnapshot {
         val state = TraktLibraryRepository.uiState.value
+        val effectiveTabs = state.listTabs.ifEmpty {
+            if (TraktAuthRepository.isAuthenticated.value) {
+                listOf(TraktLibraryRepository.defaultWatchlistTab())
+            } else {
+                emptyList()
+            }
+        }
         return TrackingLibrarySnapshot(
             items = state.allItems,
-            sections = state.listTabs.mapNotNull { tab ->
+            sections = effectiveTabs.mapNotNull { tab ->
                 state.entriesByList[tab.key]
                     .orEmpty()
                     .takeIf(List<LibraryItem>::isNotEmpty)
@@ -48,7 +55,7 @@ object TraktTrackingLibraryProvider : TrackingLibraryProvider {
                         )
                     }
             },
-            tabs = state.listTabs.map(TraktListTab::toTrackingLibraryTab),
+            tabs = effectiveTabs.map(TraktListTab::toTrackingLibraryTab),
             hasLoaded = state.hasLoaded,
             isLoading = state.isLoading,
             errorMessage = state.errorMessage,
@@ -73,7 +80,7 @@ object TraktTrackingLibraryProvider : TrackingLibraryProvider {
         val watchlistKey = snapshot().tabs
             .firstOrNull { tab -> tab.kind == TrackingLibraryTabKind.WATCHLIST }
             ?.key
-            ?: return currentMembership
+            ?: TRAKT_WATCHLIST_KEY
         return toggledTraktWatchlistMembership(currentMembership, watchlistKey)
     }
 

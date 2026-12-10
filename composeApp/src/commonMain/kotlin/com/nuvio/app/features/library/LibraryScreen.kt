@@ -314,6 +314,15 @@ fun LibraryScreen(
         if (sourceMode == LibraryViewMode.Servers) serverShelves = loadServerShelves()
     }
 
+    LaunchedEffect(sourceMode, isRemoteSource) {
+        if (sourceMode == LibraryViewMode.Saved && isRemoteSource) {
+            LibraryRepository.pullFromServer(
+                profileId = ProfileRepository.activeProfileId,
+                refreshIntent = TrackingRefreshIntent.AUTOMATIC,
+            )
+        }
+    }
+
     ScreenActivityEffect(sourceMode, cloudSettings.cloudLibraryEnabled, cloudSettings.providerApiKeys) { screenActive ->
         if (screenActive && sourceMode == LibraryViewMode.Cloud) {
             CloudLibraryRepository.ensureLoaded()

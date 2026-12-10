@@ -649,6 +649,9 @@ internal actual object BestCineCastPlatform {
     actual fun hasLocalProxyReceivedRequest(): Boolean =
         proxyServer?.hasReceivedRequest == true
 
+    actual fun lastLocalProxyActivityAtMs(): Long =
+        proxyServer?.lastActivityAtMs ?: 0L
+
     actual fun lastLocalProxyDiagnostic(): String? =
         proxyServer?.lastDiagnostic
 
@@ -751,7 +754,7 @@ private class IosDlnaHttpProxy private constructor(
                 configureSession {
                     requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData
                     URLCache = null
-                    timeoutIntervalForRequest = if (isLiveStream) 25.0 else 60.0
+                    timeoutIntervalForRequest = if (isLiveStream) 25.0 else 90.0
                     timeoutIntervalForResource = 60.0 * 60.0 * 12.0
                     allowsCellularAccess = true
                 }
@@ -759,7 +762,7 @@ private class IosDlnaHttpProxy private constructor(
             install(HttpTimeout) {
                 requestTimeoutMillis = Long.MAX_VALUE
                 connectTimeoutMillis = 15_000L
-                socketTimeoutMillis = if (isLiveStream) 25_000L else 60_000L
+                socketTimeoutMillis = if (isLiveStream) 25_000L else 90_000L
             }
         }
     }
@@ -794,6 +797,10 @@ private class IosDlnaHttpProxy private constructor(
 
     @Volatile
     var hasReceivedRequest: Boolean = false
+        private set
+
+    @Volatile
+    var lastActivityAtMs: Long = 0L
         private set
 
     @Volatile
@@ -837,6 +844,7 @@ private class IosDlnaHttpProxy private constructor(
 
     private suspend fun handleClient(clientFd: Int) {
         hasReceivedRequest = true
+        lastActivityAtMs = currentTimeMillisIos()
         try {
             val rawRequest = readHttpRequest(clientFd)
             if (rawRequest.isBlank()) return
@@ -979,6 +987,7 @@ private class IosDlnaHttpProxy private constructor(
         var expectedLength = -1L
         var bytesSent = 0L
         var clientDisconnected = false
+        var upstreamReadError = false
         var handledHls = false
         var headersSentToClient = false
         var lastErrorStatus = 502
@@ -1097,7 +1106,11 @@ private class IosDlnaHttpProxy private constructor(
                 }
             }.onFailure { ex ->
                 lastDiagnostic = "GET falha na origem (tentativa $initialAttempt): ${ex.message}"
-                retryableFailure = true
+                if (headersSentToClient) {
+                    upstreamReadError = true
+                } else {
+                    retryableFailure = true
+                }
             }
 
             if (retryableFailure && !headersSentToClient && !clientDisconnected && initialAttempt < 3) {
@@ -1113,41 +1126,65 @@ private class IosDlnaHttpProxy private constructor(
 
         // Reconexão transparente por Range no iOS/iPadOS caso a CDN encerre a conexão no meio do vídeo
         var resumeRetries = 0
-        while (running && !clientDisconnected && expectedLength > 0L && bytesSent < expectedLength && resumeRetries < 16) {
+        while (
+            running &&
+            !clientDisconnected &&
+            resumeRetries < 30 &&
+            (
+                (expectedLength > 0L && bytesSent < expectedLength) ||
+                    (expectedLength <= 0L && upstreamReadError && bytesSent > 0L)
+                )
+        ) {
             val nextOffset = startOffset + bytesSent
             val resumeRange = if (endOffset >= nextOffset) {
                 "bytes=$nextOffset-$endOffset"
             } else {
                 "bytes=$nextOffset-"
             }
-            val targetUrl = if (resumeRetries % 2 == 0) resumeUrl else defaultUrl
+            val candidates = if (resumeRetries % 2 == 0 && resumeUrl != defaultUrl) {
+                listOf(resumeUrl, defaultUrl)
+            } else {
+                listOf(defaultUrl)
+            }
             var chunkBytes = 0L
+            upstreamReadError = false
 
-            runCatching {
-                executeStreamWithRedirects(
-                    client = streamHttpClient,
-                    initialUrl = targetUrl,
-                    rangeHeader = resumeRange,
-                    forceIdentityEncoding = true,
-                ) { resp, finalUrl ->
-                    val validResume = (resp.status.value == 206) || (resp.status.value == 200 && nextOffset == 0L)
-                    if (!validResume) return@executeStreamWithRedirects
-                    resumeUrl = finalUrl
-                    val channel = resp.bodyAsChannel()
-                    val buffer = ByteArray(32 * 1024)
-                    while (running && bytesSent < expectedLength) {
-                        val remaining = expectedLength - bytesSent
-                        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-                        val read = channel.readAvailable(buffer, 0, toRead)
-                        if (read <= 0) break
-                        if (!writeAll(clientFd, buffer, read)) {
-                            clientDisconnected = true
-                            break
+            for (targetUrl in candidates) {
+                if (!running || clientDisconnected) break
+                var accepted = false
+                runCatching {
+                    executeStreamWithRedirects(
+                        client = streamHttpClient,
+                        initialUrl = targetUrl,
+                        rangeHeader = resumeRange,
+                        forceIdentityEncoding = true,
+                    ) { resp, finalUrl ->
+                        val validResume = (resp.status.value == 206) || (resp.status.value == 200 && nextOffset == 0L)
+                        if (!validResume) return@executeStreamWithRedirects
+                        accepted = true
+                        resumeUrl = finalUrl
+                        val channel = resp.bodyAsChannel()
+                        val buffer = ByteArray(32 * 1024)
+                        while (running && (expectedLength <= 0L || bytesSent < expectedLength)) {
+                            val toRead = if (expectedLength > 0L) {
+                                minOf(buffer.size.toLong(), expectedLength - bytesSent).toInt()
+                            } else {
+                                buffer.size
+                            }
+                            val read = channel.readAvailable(buffer, 0, toRead)
+                            if (read <= 0) break
+                            if (!writeAll(clientFd, buffer, read)) {
+                                clientDisconnected = true
+                                break
+                            }
+                            bytesSent += read
+                            chunkBytes += read
                         }
-                        bytesSent += read
-                        chunkBytes += read
                     }
+                }.onFailure {
+                    if (accepted) upstreamReadError = true
                 }
+                if (accepted || clientDisconnected) break
             }
 
             if (clientDisconnected) return
@@ -2060,6 +2097,7 @@ private class IosDlnaHttpProxy private constructor(
                 }
                 if (sent == 0) return@usePinned false
                 offset += sent
+                lastActivityAtMs = currentTimeMillisIos()
             }
             true
         }

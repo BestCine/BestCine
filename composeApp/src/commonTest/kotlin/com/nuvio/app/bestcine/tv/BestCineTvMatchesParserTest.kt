@@ -310,5 +310,14 @@ class BestCineTvMatchesParserTest {
         assertTrue(BestCineTvMatchesParser.hasAvailableChannelForMatch(epgNbaChannels, noChannelNba))
         val disneyCh = BestCineTvChannel("bc_d1", "Disney Plus 1", "Canais | Disney Plus", null, null, "")
         assertEquals("bc_d1", BestCineTvMatchesParser.findMatchingChannel(listOf(disneyCh), "Disney+")?.id)
+
+        // Filtro pré-indexado mantém equivalência exata com hasAvailableChannelForMatch
+        val allTestChannels = epgNbaChannels + f1Channels + listOf(globoOther, premiereGeneric, disneyCh)
+        val allTestMatches = listOf(noChannelNba, f1.first(), liveMatch)
+        val expectedAvailable = allTestMatches.filter {
+            BestCineTvMatchesParser.hasAvailableChannelForMatch(allTestChannels, it)
+        }
+        val indexedAvailable = BestCineTvMatchesParser.filterAvailableMatches(allTestChannels, allTestMatches)
+        assertEquals(expectedAvailable.map { it.id }, indexedAvailable.map { it.id })
     }
 }

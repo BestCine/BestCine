@@ -276,16 +276,8 @@ internal fun BestCineTvScreen(
         BestCineTvRepository.ensureCatalogLoaded(forceRefresh = false)
     }
 
-    // Pesquisa da esquerda ("Buscar grupo ou canal..."): encontra tanto grupos quanto canais!
-    val availableMatches = remember(uiState.matchesState.matches, uiState.channels) {
-        if (uiState.channels.isEmpty()) {
-            uiState.matchesState.matches
-        } else {
-            uiState.matchesState.matches.filter { match ->
-                BestCineTvMatchesParser.hasAvailableChannelForMatch(uiState.channels, match)
-            }
-        }
-    }
+    // Lista pré-filtrada em background no repositório (Dispatchers.Default) para não travar a UI no Android
+    val availableMatches = uiState.matchesState.availableMatches
 
     val filteredCategories = remember(
         uiState.categories,
@@ -325,6 +317,14 @@ internal fun BestCineTvScreen(
                     when {
                         category.name.contains(q, ignoreCase = true) -> category
                         favMatches > 0 -> category.copy(count = favMatches)
+                        else -> null
+                    }
+                } else if (category.name == BESTCINE_TV_RECENTS_CATEGORY) {
+                    val recentSet = uiState.recentChannelIds.toSet()
+                    val recMatches = matchingChannels.count { it.id in recentSet }
+                    when {
+                        category.name.contains(q, ignoreCase = true) -> category
+                        recMatches > 0 -> category.copy(count = recMatches)
                         else -> null
                     }
                 } else if (category.name == BESTCINE_TV_MATCHES_CATEGORY) {
@@ -375,12 +375,19 @@ internal fun BestCineTvScreen(
         uiState.channels,
         uiState.selectedCategory,
         uiState.favoriteChannelIds,
+        uiState.recentChannelIds,
         uiState.categorySearchQuery,
         uiState.searchQuery,
     ) {
         val leftQuery = uiState.categorySearchQuery.trim()
         val rightQuery = uiState.searchQuery.trim()
         val isFavoritesCategory = uiState.selectedCategory == BESTCINE_TV_FAVORITES_CATEGORY
+        val isRecentsCategory = uiState.selectedCategory == BESTCINE_TV_RECENTS_CATEGORY
+        val recentRankById = if (isRecentsCategory) {
+            uiState.recentChannelIds.withIndex().associate { (idx, id) -> id to idx }
+        } else {
+            emptyMap()
+        }
 
         // Se o usuário digitou o nome de um canal na busca da esquerda e o grupo atual não tem esse canal,
         // exibe automaticamente os canais encontrados em qualquer grupo!
@@ -398,6 +405,14 @@ internal fun BestCineTvScreen(
                         ch.epgSummary.contains(leftQuery, ignoreCase = true)
                     )
             }
+        } else if (isRecentsCategory) {
+            uiState.channels.any { ch ->
+                ch.id in recentRankById && (
+                    ch.name.contains(leftQuery, ignoreCase = true) ||
+                        ch.group.contains(leftQuery, ignoreCase = true) ||
+                        ch.epgSummary.contains(leftQuery, ignoreCase = true)
+                    )
+            }
         } else {
             uiState.channels.any { ch ->
                 ch.group.equals(uiState.selectedCategory, ignoreCase = true) && (
@@ -408,10 +423,14 @@ internal fun BestCineTvScreen(
             }
         }
 
-        uiState.channels.filter { channel ->
+        val result = uiState.channels.filter { channel ->
             val matchesCategory = uiState.selectedCategory == BESTCINE_TV_ALL_CATEGORY ||
                 (!hasMatchInSelectedCategory && leftQuery.isNotEmpty()) ||
-                (if (isFavoritesCategory) channel.id in uiState.favoriteChannelIds else channel.group.equals(uiState.selectedCategory, ignoreCase = true))
+                when {
+                    isFavoritesCategory -> channel.id in uiState.favoriteChannelIds
+                    isRecentsCategory -> channel.id in recentRankById
+                    else -> channel.group.equals(uiState.selectedCategory, ignoreCase = true)
+                }
 
             val matchesLeftQuery = leftQuery.isEmpty() ||
                 selectedGroupMatchesLeftQuery ||
@@ -425,6 +444,11 @@ internal fun BestCineTvScreen(
                 channel.epgSummary.contains(rightQuery, ignoreCase = true)
 
             matchesCategory && matchesLeftQuery && matchesRightQuery
+        }
+        if (isRecentsCategory && hasMatchInSelectedCategory) {
+            result.sortedBy { recentRankById[it.id] ?: Int.MAX_VALUE }
+        } else {
+            result
         }
     }
 
@@ -866,10 +890,13 @@ internal fun BestCineTvScreen(
                 filteredChannels.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = if (uiState.selectedCategory == BESTCINE_TV_FAVORITES_CATEGORY) {
-                                "Nenhum canal favorito ainda. Toque na estrela ☆ em qualquer canal para adicioná-lo aqui."
-                            } else {
-                                "Nenhum canal encontrado para esse filtro."
+                            text = when (uiState.selectedCategory) {
+                                BESTCINE_TV_FAVORITES_CATEGORY ->
+                                    "Nenhum canal favorito ainda. Toque na estrela ☆ em qualquer canal para adicioná-lo aqui."
+                                BESTCINE_TV_RECENTS_CATEGORY ->
+                                    "Nenhum canal recém assistido ainda. Os 10 últimos canais que você assistir aparecerão aqui."
+                                else ->
+                                    "Nenhum canal encontrado para esse filtro."
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = tokens.colors.textMuted,

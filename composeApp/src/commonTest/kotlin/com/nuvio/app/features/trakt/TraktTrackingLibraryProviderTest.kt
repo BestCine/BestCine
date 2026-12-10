@@ -28,4 +28,11 @@ class TraktTrackingLibraryProviderTest {
         assertEquals(false, removed["trakt:watchlist"])
         assertEquals(true, removed["trakt:list:42"])
     }
+
+    @Test
+    fun `default toggle falls back to watchlist key when list tabs are not loaded yet`() {
+        val toggled = TraktTrackingLibraryProvider.toggledDefaultMembership(emptyMap())
+
+        assertEquals(mapOf(TRAKT_WATCHLIST_KEY to true), toggled)
+    }
 }

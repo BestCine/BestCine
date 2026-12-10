@@ -656,7 +656,17 @@ object BestCineCastController {
                     break
                 }
                 val transportInfo = fetchTransportInfo(device.avTransportControlUrl)
-                when (val outcome = monitor.onSample(transport = transportInfo, nowMs = bestCineCurrentTimeMillis())) {
+                val nowMs = bestCineCurrentTimeMillis()
+                val lastProxyActivityMs = BestCineCastPlatform.lastLocalProxyActivityAtMs()
+                val proxyRecentlyActive = lastProxyActivityMs > 0L &&
+                    (nowMs - lastProxyActivityMs) in 0L..BestCineCastPlaybackMonitor.RECENT_ACTIVITY_GUARD_MS
+                when (
+                    val outcome = monitor.onSample(
+                        transport = transportInfo,
+                        nowMs = nowMs,
+                        proxyRecentlyActive = proxyRecentlyActive,
+                    )
+                ) {
                     DlnaMonitorOutcome.KeepPlaying -> Unit
                     is DlnaMonitorOutcome.PlaybackFailed -> {
                         log.w { "DLNA Ao Vivo falhou na TV (${device.friendlyName}): state=${transportInfo?.state} status=${transportInfo?.status}" }
@@ -795,13 +805,17 @@ object BestCineCastController {
                 }
 
                 if (transportInfo != null && !cur.isLoadingNextEpisode) {
+                    val lastProxyActivityMs = BestCineCastPlatform.lastLocalProxyActivityAtMs()
+                    val proxyRecentlyActive = lastProxyActivityMs > 0L &&
+                        (nowMs - lastProxyActivityMs) in 0L..BestCineCastPlaybackMonitor.RECENT_ACTIVITY_GUARD_MS
                     when (
                         val outcome = playbackMonitor.onSample(
                             transport = transportInfo,
                             nowMs = nowMs,
                             positionSec = clampedPos,
                             durationSec = bestDuration,
-                            withinSeekGracePeriod = sinceSeekMs < 3000L,
+                            withinSeekGracePeriod = sinceSeekMs < 6_000L,
+                            proxyRecentlyActive = proxyRecentlyActive,
                         )
                     ) {
                         DlnaMonitorOutcome.KeepPlaying -> Unit

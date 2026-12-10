@@ -96,6 +96,25 @@ internal actual object BestCinePlatformStorage {
         fallbackMemoryTvFavorites = cleaned
         prefs()?.edit()?.putString("tv_favorite_channel_ids", cleaned.joinToString("\n"))?.apply()
     }
+
+    @Volatile
+    private var fallbackMemoryTvRecents: Map<Int, List<String>> = emptyMap()
+
+    actual fun loadTvRecentChannelKeys(profileId: Int): List<String> {
+        val raw = prefs()?.getString("tv_recent_channel_keys_p$profileId", null)
+            ?: return fallbackMemoryTvRecents[profileId].orEmpty()
+        return raw.lineSequence()
+            .map(String::trim)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+    }
+
+    actual fun saveTvRecentChannelKeys(profileId: Int, keys: List<String>) {
+        val cleaned = keys.map(String::trim).filter { it.isNotEmpty() }.distinct()
+        fallbackMemoryTvRecents = fallbackMemoryTvRecents + (profileId to cleaned)
+        prefs()?.edit()?.putString("tv_recent_channel_keys_p$profileId", cleaned.joinToString("\n"))?.apply()
+    }
 }
 
 internal actual object BestCinePlatformAuth {

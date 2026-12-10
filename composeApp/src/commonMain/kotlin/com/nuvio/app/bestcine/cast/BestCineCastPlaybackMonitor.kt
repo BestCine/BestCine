@@ -34,6 +34,8 @@ class BestCineCastPlaybackMonitor(
     private var consecutiveErrorStatusPolls: Int = 0
     private var maxObservedPositionSec: Int = 0
     private var maxObservedDurationSec: Int = 0
+    private var lastObservedPositionSec: Int = -1
+    private var lastPositionAdvancedAtMs: Long = 0L
 
     fun onSample(
         transport: DlnaTransportInfo?,
@@ -41,9 +43,16 @@ class BestCineCastPlaybackMonitor(
         positionSec: Int = 0,
         durationSec: Int = 0,
         withinSeekGracePeriod: Boolean = false,
+        proxyRecentlyActive: Boolean = false,
     ): DlnaMonitorOutcome {
         if (positionSec > maxObservedPositionSec) maxObservedPositionSec = positionSec
         if (durationSec > maxObservedDurationSec) maxObservedDurationSec = durationSec
+        if (positionSec > 0) {
+            if (lastObservedPositionSec >= 0 && positionSec > lastObservedPositionSec) {
+                lastPositionAdvancedAtMs = nowMs
+            }
+            lastObservedPositionSec = positionSec
+        }
 
         // Falha pontual de rede/SOAP ao consultar a TV não deve derrubar a sessão
         if (transport == null) return DlnaMonitorOutcome.KeepPlaying
@@ -51,14 +60,29 @@ class BestCineCastPlaybackMonitor(
         val state = transport.state?.trim()?.uppercase().orEmpty()
         val status = transport.status?.trim()?.uppercase().orEmpty()
 
+        val playedSinceMs = sawPlayingAtMs
+        val isPlaybackEstablished = playedSinceMs != null &&
+            ((nowMs - playedSinceMs) >= EARLY_FAILURE_PLAYING_MS || maxObservedPositionSec >= 5)
+        val positionRecentlyAdvanced = lastPositionAdvancedAtMs > 0L &&
+            (nowMs - lastPositionAdvancedAtMs) in 0L..RECENT_ACTIVITY_GUARD_MS
+
         val hasErrorStatus = status.isNotEmpty() &&
             status != "OK" &&
             (status.contains("ERROR") || status.contains("FAIL") || status.contains("UNSUPPORTED"))
 
         if (hasErrorStatus) {
+            if (isPlaybackEstablished && (proxyRecentlyActive || positionRecentlyAdvanced)) {
+                consecutiveErrorStatusPolls = 0
+                return DlnaMonitorOutcome.KeepPlaying
+            }
             consecutiveErrorStatusPolls++
             val stateIsStopped = state == "STOPPED" || state == "NO_MEDIA_PRESENT" || state.isEmpty()
-            if (stateIsStopped || consecutiveErrorStatusPolls >= 2) {
+            val shouldFail = if (isPlaybackEstablished) {
+                consecutiveErrorStatusPolls >= ESTABLISHED_ERROR_POLLS
+            } else {
+                stateIsStopped || consecutiveErrorStatusPolls >= 2
+            }
+            if (shouldFail) {
                 return DlnaMonitorOutcome.PlaybackFailed(CODEC_OR_FORMAT_ERROR_MESSAGE)
             }
             return DlnaMonitorOutcome.KeepPlaying
@@ -93,22 +117,32 @@ class BestCineCastPlaybackMonitor(
                     return DlnaMonitorOutcome.KeepPlaying
                 }
 
-                consecutiveStoppedPolls++
-                if (consecutiveStoppedPolls < REQUIRED_STOPPED_POLLS) {
-                    return DlnaMonitorOutcome.KeepPlaying
-                }
-
-                val playedSinceMs = sawPlayingAtMs
-                val failedBeforeStablePlayback = playedSinceMs == null ||
-                    ((nowMs - playedSinceMs) < EARLY_FAILURE_PLAYING_MS && maxObservedPositionSec < 5)
-
-                if (failedBeforeStablePlayback) {
-                    return DlnaMonitorOutcome.PlaybackFailed(CODEC_OR_FORMAT_ERROR_MESSAGE)
-                }
-
                 val completedVod = !isLive &&
                     maxObservedDurationSec >= MIN_COMPLETED_DURATION_SEC &&
                     maxObservedPositionSec >= (maxObservedDurationSec * COMPLETED_FRACTION).toInt()
+
+                // Após reprodução estabilizada (e antes do fim natural do vídeo), se a TV ainda está
+                // puxando bytes do proxy local ou avançando o RelTime, trata STOPPED como oscilação
+                // transitória de UPnP/rebuffer e nunca mata o proxy local no meio do filme/série.
+                if (isPlaybackEstablished && !completedVod && (proxyRecentlyActive || positionRecentlyAdvanced)) {
+                    consecutiveStoppedPolls = 0
+                    return DlnaMonitorOutcome.KeepPlaying
+                }
+
+                val requiredPolls = when {
+                    !isPlaybackEstablished -> REQUIRED_STOPPED_POLLS
+                    completedVod -> REQUIRED_STOPPED_POLLS
+                    else -> ESTABLISHED_STOPPED_POLLS
+                }
+
+                consecutiveStoppedPolls++
+                if (consecutiveStoppedPolls < requiredPolls) {
+                    return DlnaMonitorOutcome.KeepPlaying
+                }
+
+                if (!isPlaybackEstablished) {
+                    return DlnaMonitorOutcome.PlaybackFailed(CODEC_OR_FORMAT_ERROR_MESSAGE)
+                }
 
                 return DlnaMonitorOutcome.PlaybackEnded(
                     completed = completedVod,
@@ -127,7 +161,10 @@ class BestCineCastPlaybackMonitor(
     companion object {
         const val STARTUP_STOPPED_GRACE_MS = 5_000L
         const val EARLY_FAILURE_PLAYING_MS = 4_000L
+        const val RECENT_ACTIVITY_GUARD_MS = 12_000L
         const val REQUIRED_STOPPED_POLLS = 2
+        const val ESTABLISHED_STOPPED_POLLS = 4
+        const val ESTABLISHED_ERROR_POLLS = 3
         const val MIN_COMPLETED_DURATION_SEC = 60
         const val COMPLETED_FRACTION = 0.92
         const val CODEC_OR_FORMAT_ERROR_MESSAGE =

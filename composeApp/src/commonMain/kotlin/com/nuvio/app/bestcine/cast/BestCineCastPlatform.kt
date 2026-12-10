@@ -25,6 +25,8 @@ internal expect object BestCineCastPlatform {
 
     fun hasLocalProxyReceivedRequest(): Boolean
 
+    fun lastLocalProxyActivityAtMs(): Long
+
     fun lastLocalProxyDiagnostic(): String?
 
     fun stopLocalStreamProxy()

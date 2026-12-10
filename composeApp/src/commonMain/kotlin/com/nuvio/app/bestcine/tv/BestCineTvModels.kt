@@ -153,6 +153,7 @@ data class BestCineMatchesState(
     val isLoading: Boolean = false,
     val hasLoadedOnce: Boolean = false,
     val matches: List<BestCineSportsMatch> = emptyList(),
+    val availableMatches: List<BestCineSportsMatch> = emptyList(),
     val source: BestCineMatchesSource = BestCineMatchesSource.FUTEBOL_NA_TV,
     val selectedSportCategory: BestCineSportCategory? = null,
     val error: String? = null,
@@ -166,10 +167,12 @@ data class BestCineTvUiState(
     val categories: List<BestCineTvCategoryItem> = listOf(
         BestCineTvCategoryItem(BESTCINE_TV_ALL_CATEGORY, 0),
         BestCineTvCategoryItem(BESTCINE_TV_FAVORITES_CATEGORY, 0),
+        BestCineTvCategoryItem(BESTCINE_TV_RECENTS_CATEGORY, 0),
         BestCineTvCategoryItem(BESTCINE_TV_MATCHES_CATEGORY, 0),
     ),
     val selectedCategory: String = BESTCINE_TV_ALL_CATEGORY,
     val favoriteChannelIds: Set<String> = emptySet(),
+    val recentChannelIds: List<String> = emptyList(),
     val matchesState: BestCineMatchesState = BestCineMatchesState(),
     val categorySearchQuery: String = "",
     val searchQuery: String = "",
@@ -190,4 +193,6 @@ data class BestCineTvUiState(
 
 const val BESTCINE_TV_ALL_CATEGORY = "Todos"
 const val BESTCINE_TV_FAVORITES_CATEGORY = "★ Favoritos"
+const val BESTCINE_TV_RECENTS_CATEGORY = "🕒 Recém assistidos"
 const val BESTCINE_TV_MATCHES_CATEGORY = "⚽ Jogos de hoje"
+const val BESTCINE_TV_MAX_RECENTS = 10

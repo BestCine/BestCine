@@ -171,9 +171,12 @@ object BestCineTvRepository {
     private var allRawChannels: List<BestCineTvChannel> = emptyList()
     private var favoritesLoaded = false
     private var persistedFavoriteKeys: Set<String> = emptySet()
+    private var recentsLoadedProfileId: Int? = null
+    private var persistedRecentKeys: List<String> = emptyList()
 
     fun onProfileChanged() {
         closeEmbeddedPlayer()
+        recentsLoadedProfileId = null
         if (allRawChannels.isEmpty()) return
         publishFilteredChannels(allRawChannels)
     }
@@ -265,8 +268,20 @@ object BestCineTvRepository {
         val isRestricted = BestCineParentalControl.isRestricted()
         val visibleChannels = BestCineParentalControl.filterTvChannels(rawChannels)
         val favoriteIds = resolveAndMigrateFavorites(visibleChannels)
+        val recentIds = resolveAndMigrateRecents(visibleChannels)
+        val currentMatches = _uiState.value.matchesState.matches
+        val availableMatchesNow = if (currentMatches.isEmpty()) {
+            emptyList()
+        } else {
+            BestCineTvMatchesParser.filterAvailableMatches(visibleChannels, currentMatches)
+        }
         _uiState.update { state ->
-            val categories = buildCategories(visibleChannels, favoriteIds, state.matchesState.matches.size)
+            val effectiveAvailableMatches = if (state.matchesState.matches === currentMatches) {
+                availableMatchesNow
+            } else {
+                BestCineTvMatchesParser.filterAvailableMatches(visibleChannels, state.matchesState.matches)
+            }
+            val categories = buildCategories(visibleChannels, favoriteIds, recentIds, effectiveAvailableMatches.size)
             val validSelectedCategory = if (categories.any { it.name == state.selectedCategory }) {
                 state.selectedCategory
             } else {
@@ -278,6 +293,8 @@ object BestCineTvRepository {
                 channels = visibleChannels,
                 categories = categories,
                 favoriteChannelIds = favoriteIds,
+                recentChannelIds = recentIds,
+                matchesState = state.matchesState.copy(availableMatches = effectiveAvailableMatches),
                 selectedCategory = validSelectedCategory,
                 catalogError = when {
                     visibleChannels.isNotEmpty() -> null
@@ -386,16 +403,134 @@ object BestCineTvRepository {
         return resolvedIds
     }
 
+    private fun ensurePersistedRecentsLoaded(profileId: Int = ProfileRepository.activeProfileId): List<String> {
+        if (recentsLoadedProfileId != profileId) {
+            recentsLoadedProfileId = profileId
+            persistedRecentKeys = runCatching { BestCinePlatformStorage.loadTvRecentChannelKeys(profileId) }
+                .getOrDefault(emptyList())
+                .take(BESTCINE_TV_MAX_RECENTS)
+        }
+        return persistedRecentKeys
+    }
+
+    internal fun recordRecentKey(
+        existing: List<String>,
+        newKey: String,
+        maxItems: Int = BESTCINE_TV_MAX_RECENTS,
+    ): List<String> {
+        val clean = newKey.trim()
+        if (clean.isEmpty() || maxItems <= 0) return existing.take(maxItems.coerceAtLeast(0))
+        return buildList(maxItems) {
+            add(clean)
+            for (item in existing) {
+                val t = item.trim()
+                if (t.isNotEmpty() && t != clean) {
+                    add(t)
+                    if (size >= maxItems) break
+                }
+            }
+        }
+    }
+
+    private fun resolveAndMigrateRecents(channels: List<BestCineTvChannel>): List<String> {
+        val profileId = ProfileRepository.activeProfileId
+        val loaded = ensurePersistedRecentsLoaded(profileId)
+        if (channels.isEmpty() || loaded.isEmpty()) return emptyList()
+
+        val byId = channels.associateBy { it.id }
+        val byStableKey = channels.groupBy { stableFavoriteKey(it) }
+        val byNormName = channels.groupBy { normalizeKeyPart(it.name) }
+
+        val updatedPersisted = mutableListOf<String>()
+        var migrated = false
+        val resolvedIds = linkedSetOf<String>()
+
+        for (key in loaded) {
+            var matched: BestCineTvChannel? = null
+            var canonicalKey = key
+            if (key.startsWith(STABLE_FAV_PREFIX) || key.startsWith(LEGACY_TV_FAV_PREFIX)) {
+                val exact = if (key.startsWith(STABLE_FAV_PREFIX)) byStableKey[key].orEmpty().firstOrNull() else null
+                if (exact != null) {
+                    matched = exact
+                } else {
+                    val savedName = extractStableFavoriteName(key)
+                    val fallback = if (savedName != null) byNormName[savedName].orEmpty().firstOrNull() else null
+                    if (fallback != null) {
+                        matched = fallback
+                        val newKey = stableFavoriteKey(fallback)
+                        if (newKey != key) {
+                            canonicalKey = newKey
+                            migrated = true
+                        }
+                    }
+                }
+            } else {
+                val direct = byId[key]
+                if (direct != null) {
+                    matched = direct
+                    if (isVolatileBestCineChannelId(key)) {
+                        canonicalKey = stableFavoriteKey(direct)
+                        migrated = true
+                    }
+                }
+            }
+            if (canonicalKey.isNotEmpty() && canonicalKey !in updatedPersisted && updatedPersisted.size < BESTCINE_TV_MAX_RECENTS) {
+                updatedPersisted += canonicalKey
+            }
+            if (matched != null && resolvedIds.size < BESTCINE_TV_MAX_RECENTS) {
+                resolvedIds += matched.id
+            }
+        }
+
+        if (migrated) {
+            persistedRecentKeys = updatedPersisted
+            runCatching { BestCinePlatformStorage.saveTvRecentChannelKeys(profileId, updatedPersisted) }
+        }
+        return resolvedIds.toList()
+    }
+
+    private fun recordRecentChannel(channel: BestCineTvChannel) {
+        val profileId = ProfileRepository.activeProfileId
+        val stableKey = stableFavoriteKey(channel)
+        val current = ensurePersistedRecentsLoaded(profileId)
+        val updated = recordRecentKey(current, stableKey, BESTCINE_TV_MAX_RECENTS)
+        if (updated != persistedRecentKeys) {
+            persistedRecentKeys = updated
+            runCatching { BestCinePlatformStorage.saveTvRecentChannelKeys(profileId, updated) }
+        }
+        val channels = _uiState.value.channels
+        val resolvedIds = if (channels.isNotEmpty()) {
+            resolveAndMigrateRecents(channels)
+        } else {
+            listOf(channel.id)
+        }
+        _uiState.update { state ->
+            state.copy(
+                recentChannelIds = resolvedIds,
+                categories = buildCategories(
+                    channels = state.channels,
+                    favoriteIds = state.favoriteChannelIds,
+                    recentIds = resolvedIds,
+                    matchesCount = state.matchesState.availableMatches.size,
+                ),
+            )
+        }
+    }
+
     private fun buildCategories(
         channels: List<BestCineTvChannel>,
         favoriteIds: Set<String>,
+        recentIds: List<String>,
         matchesCount: Int = 0,
     ): List<BestCineTvCategoryItem> {
         val countsByGroup = channels.groupingBy { it.group }.eachCount()
         val favCount = channels.count { it.id in favoriteIds }
+        val recentSet = recentIds.toSet()
+        val recentCount = channels.count { it.id in recentSet }
         return buildList {
             add(BestCineTvCategoryItem(BESTCINE_TV_ALL_CATEGORY, channels.size))
             add(BestCineTvCategoryItem(BESTCINE_TV_FAVORITES_CATEGORY, favCount))
+            add(BestCineTvCategoryItem(BESTCINE_TV_RECENTS_CATEGORY, recentCount))
             add(BestCineTvCategoryItem(BESTCINE_TV_MATCHES_CATEGORY, matchesCount))
             addAll(
                 countsByGroup.entries
@@ -441,7 +576,7 @@ object BestCineTvRepository {
         _uiState.update { state ->
             state.copy(
                 favoriteChannelIds = resolvedIds,
-                categories = buildCategories(state.channels, resolvedIds, state.matchesState.matches.size),
+                categories = buildCategories(state.channels, resolvedIds, state.recentChannelIds, state.matchesState.availableMatches.size),
             )
         }
     }
@@ -509,11 +644,19 @@ object BestCineTvRepository {
             fetched.fold(
                 onSuccess = { result ->
                     val doneAt = bestCineCurrentTimeMillis()
+                    val currentChannels = _uiState.value.channels
+                    val computedAvailable = BestCineTvMatchesParser.filterAvailableMatches(currentChannels, result.matches)
                     _uiState.update { state ->
+                        val available = if (state.channels === currentChannels) {
+                            computedAvailable
+                        } else {
+                            BestCineTvMatchesParser.filterAvailableMatches(state.channels, result.matches)
+                        }
                         val nextMatchesState = BestCineMatchesState(
                             isLoading = false,
                             hasLoadedOnce = true,
                             matches = result.matches,
+                            availableMatches = available,
                             source = result.source,
                             selectedSportCategory = state.matchesState.selectedSportCategory,
                             error = null,
@@ -521,7 +664,7 @@ object BestCineTvRepository {
                         )
                         state.copy(
                             matchesState = nextMatchesState,
-                            categories = buildCategories(state.channels, state.favoriteChannelIds, result.matches.size),
+                            categories = buildCategories(state.channels, state.favoriteChannelIds, state.recentChannelIds, available.size),
                         )
                     }
                 },
@@ -789,6 +932,7 @@ object BestCineTvRepository {
 
         // 1. Reaproveita cache curto em RAM (45s) — zero hit no servidor!
         BestCineTvZappingGuard.getCachedStreams(channel.id)?.let { cached ->
+            recordRecentChannel(channel)
             _uiState.update { state ->
                 val nextCategory = resolveCategoryAfterOpeningChannel(state.selectedCategory, state.categories, channel)
                 state.copy(
@@ -878,6 +1022,7 @@ object BestCineTvRepository {
                 }
 
                 BestCineTvZappingGuard.cacheStreams(channel.id, playable)
+                recordRecentChannel(channel)
                 _uiState.update { state ->
                     val nextCategory = resolveCategoryAfterOpeningChannel(state.selectedCategory, state.categories, channel)
                     state.copy(

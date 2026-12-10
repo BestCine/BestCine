@@ -87,6 +87,20 @@ internal actual object BestCinePlatformStorage {
         val cleaned = ids.map(String::trim).filter { it.isNotEmpty() }.toSet()
         defaults.setObject(cleaned.joinToString("\n"), forKey = IOS_KEY_TV_FAVORITES)
     }
+
+    actual fun loadTvRecentChannelKeys(profileId: Int): List<String> {
+        val raw = defaults.stringForKey("bestcine_tv_recent_channel_keys_p$profileId").orEmpty()
+        return raw.lineSequence()
+            .map(String::trim)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+    }
+
+    actual fun saveTvRecentChannelKeys(profileId: Int, keys: List<String>) {
+        val cleaned = keys.map(String::trim).filter { it.isNotEmpty() }.distinct()
+        defaults.setObject(cleaned.joinToString("\n"), forKey = "bestcine_tv_recent_channel_keys_p$profileId")
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

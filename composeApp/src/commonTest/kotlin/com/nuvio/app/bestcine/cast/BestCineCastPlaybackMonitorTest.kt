@@ -110,17 +110,100 @@ class BestCineCastPlaybackMonitorTest {
         assertIs<DlnaMonitorOutcome.KeepPlaying>(
             monitor.onSample(DlnaTransportInfo("PLAYING", "OK"), nowMs = 5_000L, positionSec = 300, durationSec = 3600),
         )
-        assertIs<DlnaMonitorOutcome.KeepPlaying>(
-            monitor.onSample(DlnaTransportInfo("STOPPED", "OK"), nowMs = 30_000L, positionSec = 300, durationSec = 3600),
-        )
+        // Após estabilizar, exige 4 confirmações seguidas sem atividade de proxy antes de encerrar
+        var t = 30_000L
+        repeat(BestCineCastPlaybackMonitor.ESTABLISHED_STOPPED_POLLS - 1) {
+            assertIs<DlnaMonitorOutcome.KeepPlaying>(
+                monitor.onSample(DlnaTransportInfo("STOPPED", "OK"), nowMs = t, positionSec = 300, durationSec = 3600),
+            )
+            t += 4_500L
+        }
         val outcome = monitor.onSample(
             DlnaTransportInfo("STOPPED", "OK"),
-            nowMs = 33_000L,
+            nowMs = t,
             positionSec = 0,
             durationSec = 3600,
         )
         val ended = assertIs<DlnaMonitorOutcome.PlaybackEnded>(outcome)
         assertEquals(false, ended.completed)
+    }
+
+    @Test
+    fun ignoresSpuriousStoppedWhileProxyStillTransfersBytes() {
+        val monitor = BestCineCastPlaybackMonitor(isLive = false, startedAtMs = 1_000L)
+        assertIs<DlnaMonitorOutcome.KeepPlaying>(
+            monitor.onSample(
+                DlnaTransportInfo("PLAYING", "OK"),
+                nowMs = 5_000L,
+                positionSec = 120,
+                durationSec = 3600,
+                proxyRecentlyActive = true,
+            ),
+        )
+        var t = 30_000L
+        repeat(8) {
+            assertIs<DlnaMonitorOutcome.KeepPlaying>(
+                monitor.onSample(
+                    DlnaTransportInfo("STOPPED", "OK"),
+                    nowMs = t,
+                    positionSec = 120,
+                    durationSec = 3600,
+                    proxyRecentlyActive = true,
+                ),
+            )
+            t += 4_500L
+        }
+    }
+
+    @Test
+    fun ignoresSpuriousStoppedWhileRelTimeStillAdvances() {
+        val monitor = BestCineCastPlaybackMonitor(isLive = false, startedAtMs = 1_000L)
+        assertIs<DlnaMonitorOutcome.KeepPlaying>(
+            monitor.onSample(DlnaTransportInfo("PLAYING", "OK"), nowMs = 5_000L, positionSec = 100, durationSec = 3600),
+        )
+        var t = 30_000L
+        var pos = 105
+        repeat(6) {
+            assertIs<DlnaMonitorOutcome.KeepPlaying>(
+                monitor.onSample(DlnaTransportInfo("STOPPED", "OK"), nowMs = t, positionSec = pos, durationSec = 3600),
+            )
+            t += 4_500L
+            pos += 4
+        }
+    }
+
+    @Test
+    fun ignoresTransientErrorStatusAfterPlaybackEstablished() {
+        val monitor = BestCineCastPlaybackMonitor(isLive = false, startedAtMs = 1_000L)
+        assertIs<DlnaMonitorOutcome.KeepPlaying>(
+            monitor.onSample(DlnaTransportInfo("PLAYING", "OK"), nowMs = 5_000L, positionSec = 180, durationSec = 3600),
+        )
+        // Um ou dois soluços de ERROR_OCCURRED após o filme estabilizar não derrubam a sessão
+        assertIs<DlnaMonitorOutcome.KeepPlaying>(
+            monitor.onSample(
+                DlnaTransportInfo("STOPPED", "ERROR_OCCURRED"),
+                nowMs = 30_000L,
+                positionSec = 180,
+                durationSec = 3600,
+            ),
+        )
+        assertIs<DlnaMonitorOutcome.KeepPlaying>(
+            monitor.onSample(
+                DlnaTransportInfo("STOPPED", "ERROR_OCCURRED"),
+                nowMs = 34_500L,
+                positionSec = 180,
+                durationSec = 3600,
+            ),
+        )
+        // Volta a tocar normalmente -> contador é zerado
+        assertIs<DlnaMonitorOutcome.KeepPlaying>(
+            monitor.onSample(
+                DlnaTransportInfo("PLAYING", "OK"),
+                nowMs = 39_000L,
+                positionSec = 185,
+                durationSec = 3600,
+            ),
+        )
     }
 
     @Test

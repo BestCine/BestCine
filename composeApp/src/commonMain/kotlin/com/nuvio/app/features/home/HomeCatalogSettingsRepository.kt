@@ -264,6 +264,10 @@ object HomeCatalogSettingsRepository {
                 mergedOrder
             }
 
+            // Ao sincronizar manifesto no startup ou após atualizações, preserva os `order` já
+            // configurados pelo usuário para evitar colisões com addons externos e coleções que
+            // ainda não terminaram de carregar; apenas chaves realmente novas entram ao final.
+            var nextNewOrder = (updatedPreferences.values.maxOfOrNull(StoredHomeCatalogPreference::order) ?: -1) + 1
             var heroCount = 0
             finalOrder.forEachIndexed { index, key ->
                 val existing = if (hadPersistedPreferencesBeforeSync) preSyncPreferences[key] else null
@@ -282,12 +286,18 @@ object HomeCatalogSettingsRepository {
                 }
                 if (heroEnabledForItem) heroCount += 1
 
+                val resolvedOrder = if (hadPersistedPreferencesBeforeSync) {
+                    existing?.order ?: nextNewOrder++
+                } else {
+                    index
+                }
+
                 updatedPreferences[key] = StoredHomeCatalogPreference(
                     key = key,
                     customTitle = existing?.customTitle.orEmpty(),
                     enabled = existing?.enabled ?: true,
                     heroSourceEnabled = heroEnabledForItem,
-                    order = index,
+                    order = resolvedOrder,
                 )
             }
             preferences = updatedPreferences.toMap()
@@ -622,12 +632,7 @@ object HomeCatalogSettingsRepository {
         if (fromIndex == toIndex) return
         val orderedKeys = allKeys.toMutableList()
         orderedKeys.add(toIndex, orderedKeys.removeAt(fromIndex))
-        val updatedPreferences = preferences.toMutableMap()
-        orderedKeys.forEachIndexed { index, itemKey ->
-            val current = updatedPreferences[itemKey] ?: return@forEachIndexed
-            updatedPreferences[itemKey] = current.copy(order = index)
-        }
-        preferences = updatedPreferences
+        applyActiveOrderPreservingUnloaded(orderedKeys)
         publish()
         persist()
         HomeRepository.applyCurrentSettings()
@@ -866,12 +871,7 @@ object HomeCatalogSettingsRepository {
         val movingKey = orderedKeys.removeAt(currentIndex)
         orderedKeys.add(targetIndex, movingKey)
 
-        val updatedPreferences = preferences.toMutableMap()
-        orderedKeys.forEachIndexed { index, itemKey ->
-            val current = updatedPreferences[itemKey] ?: return@forEachIndexed
-            updatedPreferences[itemKey] = current.copy(order = index)
-        }
-        preferences = updatedPreferences
+        applyActiveOrderPreservingUnloaded(orderedKeys)
 
         publish()
         persist()
@@ -978,12 +978,53 @@ object HomeCatalogSettingsRepository {
         val reorderedKeys = pinnedKeys + nonPinnedKeys
         if (reorderedKeys == orderedKeys) return
 
-        val updatedPreferences = preferences.toMutableMap()
-        reorderedKeys.forEachIndexed { index, itemKey ->
-            val current = updatedPreferences[itemKey] ?: return@forEachIndexed
-            updatedPreferences[itemKey] = current.copy(order = index)
+        val pinnedSet = pinnedKeys.toSet()
+        val remainingEntries = preferences.values
+            .filterNot { it.key in pinnedSet }
+            .sortedWith(
+                compareBy<StoredHomeCatalogPreference>(
+                    { it.order },
+                    { it.key },
+                ),
+            )
+        val updatedPreferences = LinkedHashMap<String, StoredHomeCatalogPreference>(preferences.size)
+        var slot = 0
+        pinnedKeys.forEach { itemKey ->
+            val current = preferences[itemKey] ?: return@forEach
+            updatedPreferences[itemKey] = current.copy(order = slot++)
         }
-        preferences = updatedPreferences
+        remainingEntries.forEach { pref ->
+            updatedPreferences[pref.key] = pref.copy(order = slot++)
+        }
+        preferences = updatedPreferences.toMap()
+    }
+
+    private fun applyActiveOrderPreservingUnloaded(orderedActiveKeys: List<String>) {
+        val activeKeySet = orderedActiveKeys.toSet()
+        val activePositionByKey = orderedActiveKeys.withIndex().associate { (idx, k) -> k to idx }
+        val allEntriesSorted = preferences.values.sortedWith(
+            compareBy<StoredHomeCatalogPreference>(
+                { it.order },
+                { activePositionByKey[it.key] ?: Int.MAX_VALUE },
+                { it.key },
+            ),
+        )
+        val activeSlots = mutableListOf<Int>()
+        val updatedPreferences = LinkedHashMap<String, StoredHomeCatalogPreference>(preferences.size)
+        allEntriesSorted.forEachIndexed { denseSlot, pref ->
+            if (pref.key in activeKeySet) {
+                activeSlots += denseSlot
+            } else {
+                updatedPreferences[pref.key] = pref.copy(order = denseSlot)
+            }
+        }
+        var nextExtraSlot = allEntriesSorted.size
+        orderedActiveKeys.forEachIndexed { index, itemKey ->
+            val current = preferences[itemKey] ?: return@forEachIndexed
+            val targetSlot = activeSlots.getOrElse(index) { nextExtraSlot++ }
+            updatedPreferences[itemKey] = current.copy(order = targetSlot)
+        }
+        preferences = updatedPreferences.toMap()
     }
 
     private fun defaultPreferenceForMissingKey(key: String): StoredHomeCatalogPreference? {
