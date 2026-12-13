@@ -74,7 +74,7 @@ internal object BestCineTvMatchesParser {
         "^(1|br|brasil|sp|rj|mg|rs|pr|sc|ba|pe|ce|df|go|es|am|pa|nordeste|minas|nacional|saopaulo|riodejaneiro|tv|oficial)$",
     )
     private val SPORTS_CHANNEL_HINT_REGEX = Regex(
-        "esport|sport|futebol|sportv|premiere|espn|caze|combate|tnt|space|band|globo|sbt|record|dazn|nba|ufc|disney|paramount|redetv|prime|ge\\s*tv|aberto",
+        "esport|sport|futebol|sportv|premiere|espn|caze|combate|tnt|space|band|globo|sbt|record|dazn|nba|ufc|disney|paramount|redetv|prime|max|apple|ge\\s*tv|aberto",
     )
     private val NON_SPORTS_CHANNEL_HINT_REGEX = Regex(
         "globo\\s*news|band\\s*news|record\\s*news|cnn|noticias|jornal|jovem\\s*pan",
@@ -131,7 +131,23 @@ internal object BestCineTvMatchesParser {
         "qatar" to listOf("catar"),
     )
 
-    suspend fun fetchDailyMatches(nowEpochMs: Long = bestCineCurrentTimeMillis()): BestCineMatchesResult = coroutineScope {
+    suspend fun fetchDailyMatches(
+        nowEpochMs: Long = bestCineCurrentTimeMillis(),
+        serverBaseUrl: String? = null,
+    ): BestCineMatchesResult = coroutineScope {
+        val cleanBase = serverBaseUrl?.trim()?.trimEnd('/')
+        if (!cleanBase.isNullOrEmpty()) {
+            val serverResult = runCatching {
+                val payload = httpGetText("$cleanBase/api/jogos-hoje")
+                parseBestCineServerMatchesPayload(payload)
+            }.getOrNull()
+            if (serverResult != null && serverResult.matches.isNotEmpty()) {
+                return@coroutineScope serverResult.copy(
+                    matches = sortMatches(serverResult.matches),
+                )
+            }
+        }
+
         val fntDeferred = async {
             runCatching {
                 val html = httpGetTextWithHeaders(
@@ -221,6 +237,122 @@ internal object BestCineTvMatchesParser {
                 { it.title },
             ),
         )
+
+    internal fun parseBestCineServerMatchesJson(payload: String): List<BestCineSportsMatch> =
+        parseBestCineServerMatchesPayload(payload)?.matches.orEmpty()
+
+    internal fun parseBestCineServerMatchesPayload(payload: String): BestCineMatchesResult? {
+        if (payload.isBlank()) return null
+        val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
+        val items = root["matches"]?.jsonArrayOrNull() ?: return null
+
+        val pillsById = LinkedHashMap<String, BestCineSportPill>()
+        val rawCategories = root["categories"]?.jsonArrayOrNull().orEmpty()
+        for (catEl in rawCategories) {
+            val catObj = catEl.jsonObjectOrNull() ?: continue
+            val id = catObj["id"]?.stringOrNull()?.lowercase()?.trim().orEmpty()
+            if (id.isEmpty() || id in pillsById) continue
+            val fallbackEnum = BestCineSportCategory.entries.firstOrNull { it.key == id }
+            val label = catObj["label"]?.stringOrNull()
+                ?: fallbackEnum?.label
+                ?: formatSportIdAsLabel(id)
+            val icon = catObj["icon"]?.stringOrNull()
+                ?: fallbackEnum?.icon
+                ?: "🏆"
+            pillsById[id] = BestCineSportPill(id = id, label = label, icon = icon)
+        }
+        if (pillsById.isEmpty()) {
+            defaultBestCineSportPills().forEach { pillsById[it.id] = it }
+        }
+
+        val parsed = mutableListOf<BestCineSportsMatch>()
+
+        for (el in items) {
+            val obj = el.jsonObjectOrNull() ?: continue
+            val id = obj["id"]?.stringOrNull() ?: continue
+            val title = obj["title"]?.stringOrNull().orEmpty()
+            val league = obj["league"]?.stringOrNull()?.ifBlank { "Esportes" } ?: "Esportes"
+            val leagueLogoUrl = obj["leagueLogo"]?.stringOrNull()
+            val kickoffMs = obj["kickoffMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
+            val kickoffLabel = obj["kickoffLabel"]?.stringOrNull()
+                ?: if (kickoffMs > 0L) formatBrtHourMinute(kickoffMs) else ""
+            val state = when (obj["state"]?.stringOrNull()?.lowercase()) {
+                "live" -> BestCineMatchState.LIVE
+                "finished" -> BestCineMatchState.FINISHED
+                else -> BestCineMatchState.UPCOMING
+            }
+            val statusLabel = obj["statusLabel"]?.stringOrNull().orEmpty()
+            val rawSportKey = obj["sport"]?.stringOrNull()?.lowercase()?.trim()?.ifEmpty { "futebol" } ?: "futebol"
+            val sportCategory = BestCineSportCategory.entries.firstOrNull { it.key == rawSportKey }
+                ?: BestCineSportCategory.FUTEBOL
+            val pill = pillsById.getOrPut(rawSportKey) {
+                BestCineSportPill(
+                    id = rawSportKey,
+                    label = obj["sportLabel"]?.stringOrNull()
+                        ?: BestCineSportCategory.entries.firstOrNull { it.key == rawSportKey }?.label
+                        ?: formatSportIdAsLabel(rawSportKey),
+                    icon = obj["sportIcon"]?.stringOrNull()
+                        ?: BestCineSportCategory.entries.firstOrNull { it.key == rawSportKey }?.icon
+                        ?: "🏆",
+                )
+            }
+
+            fun parseTeam(key: String): BestCineSportsTeam? {
+                val t = obj[key]?.jsonObjectOrNull() ?: return null
+                val name = t["name"]?.stringOrNull() ?: return null
+                return BestCineSportsTeam(
+                    name = name,
+                    shortName = t["shortName"]?.stringOrNull() ?: name,
+                    logoUrl = t["logo"]?.stringOrNull(),
+                    score = t["score"]?.stringOrNull(),
+                )
+            }
+
+            val home = parseTeam("home")
+            val away = parseTeam("away")
+            if (home == null && away == null && title.isBlank()) continue
+
+            val broadcasts = obj["broadcasts"]?.jsonArrayOrNull()
+                ?.mapNotNull { it.stringOrNull() }
+                ?.distinct()
+                .orEmpty()
+            val fromBrazilianGuide = obj["broadcastsFromBrazilianGuide"]?.jsonPrimitive?.contentOrNull
+                ?.equals("true", ignoreCase = true) == true
+
+            parsed += BestCineSportsMatch(
+                id = id,
+                league = league,
+                leagueLogoUrl = leagueLogoUrl,
+                title = title.ifBlank { listOfNotNull(home?.name, away?.name).joinToString(" x ") },
+                kickoffMs = kickoffMs,
+                kickoffLabel = kickoffLabel,
+                state = state,
+                statusLabel = statusLabel,
+                home = home,
+                away = away,
+                broadcasts = broadcasts,
+                sportCategory = sportCategory,
+                sportKey = pill.id,
+                sportLabel = pill.label,
+                sportIcon = pill.icon,
+                broadcastsFromBrazilianGuide = fromBrazilianGuide,
+            )
+        }
+
+        return BestCineMatchesResult(
+            matches = parsed,
+            source = BestCineMatchesSource.BESTCINE_SERVER,
+            sportPills = pillsById.values.toList(),
+        )
+    }
+
+    private fun formatSportIdAsLabel(sportId: String): String =
+        sportId.replace('_', ' ')
+            .replace('-', ' ')
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+            .ifBlank { "Esportes" }
 
     internal fun parseFutebolNaTvHtml(html: String): List<BestCineSportsMatch> {
         if (html.isBlank()) return emptyList()

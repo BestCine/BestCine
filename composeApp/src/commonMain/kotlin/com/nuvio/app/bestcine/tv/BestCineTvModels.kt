@@ -99,16 +99,27 @@ enum class BestCineMatchState {
 }
 
 enum class BestCineSportCategory(
+    val key: String,
     val label: String,
     val icon: String,
 ) {
-    FUTEBOL("Futebol", "⚽"),
-    BASQUETE("Basquete", "🏀"),
-    TENIS("Tênis", "🎾"),
-    FUTEBOL_AMERICANO("Futebol Am.", "🏈"),
-    AUTOMOBILISMO("Fórmula 1", "🏎️"),
-    LUTAS("UFC / MMA", "🥊"),
+    FUTEBOL("futebol", "Futebol", "⚽"),
+    BASQUETE("basquete", "Basquete", "🏀"),
+    VOLEI("volei", "Vôlei", "🏐"),
+    TENIS("tenis", "Tênis", "🎾"),
+    FUTEBOL_AMERICANO("futebol_americano", "Futebol Am.", "🏈"),
+    AUTOMOBILISMO("automobilismo", "Fórmula 1", "🏎️"),
+    LUTAS("lutas", "UFC / MMA", "🥊"),
 }
+
+data class BestCineSportPill(
+    val id: String,
+    val label: String,
+    val icon: String,
+)
+
+fun defaultBestCineSportPills(): List<BestCineSportPill> =
+    BestCineSportCategory.entries.map { BestCineSportPill(id = it.key, label = it.label, icon = it.icon) }
 
 data class BestCineSportsMatch(
     val id: String,
@@ -123,6 +134,9 @@ data class BestCineSportsMatch(
     val away: BestCineSportsTeam? = null,
     val broadcasts: List<String> = emptyList(),
     val sportCategory: BestCineSportCategory = BestCineSportCategory.FUTEBOL,
+    val sportKey: String = sportCategory.key,
+    val sportLabel: String = sportCategory.label,
+    val sportIcon: String = sportCategory.icon,
     val broadcastsFromBrazilianGuide: Boolean = false,
 )
 
@@ -139,6 +153,7 @@ data class BestCineBroadcastEpgAudit(
 )
 
 enum class BestCineMatchesSource {
+    BESTCINE_SERVER,
     FUTEBOL_NA_TV,
     ESPN,
     FUTEBOL_NA_TV_AND_ESPN,
@@ -147,6 +162,7 @@ enum class BestCineMatchesSource {
 data class BestCineMatchesResult(
     val matches: List<BestCineSportsMatch>,
     val source: BestCineMatchesSource,
+    val sportPills: List<BestCineSportPill> = defaultBestCineSportPills(),
 )
 
 data class BestCineMatchesState(
@@ -154,8 +170,9 @@ data class BestCineMatchesState(
     val hasLoadedOnce: Boolean = false,
     val matches: List<BestCineSportsMatch> = emptyList(),
     val availableMatches: List<BestCineSportsMatch> = emptyList(),
+    val sportPills: List<BestCineSportPill> = defaultBestCineSportPills(),
     val source: BestCineMatchesSource = BestCineMatchesSource.FUTEBOL_NA_TV,
-    val selectedSportCategory: BestCineSportCategory? = null,
+    val selectedSportKey: String? = null,
     val error: String? = null,
     val fetchedAtMs: Long = 0L,
 )

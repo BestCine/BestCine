@@ -320,4 +320,55 @@ class BestCineTvMatchesParserTest {
         val indexedAvailable = BestCineTvMatchesParser.filterAvailableMatches(allTestChannels, allTestMatches)
         assertEquals(expectedAvailable.map { it.id }, indexedAvailable.map { it.id })
     }
+
+    @Test
+    fun parsesDynamicSportPillsFromServerPayload() {
+        val payload = """
+            {
+              "ok": true,
+              "categories": [
+                {"id": "futebol", "label": "Futebol", "icon": "⚽"},
+                {"id": "beisebol", "label": "Beisebol", "icon": "⚾"},
+                {"id": "automobilismo", "label": "Corridas", "icon": "🏁"}
+              ],
+              "matches": [
+                {
+                  "id": "m1",
+                  "sport": "beisebol",
+                  "league": "MLB",
+                  "title": "Yankees x Dodgers",
+                  "state": "upcoming",
+                  "kickoffLabel": "20:00",
+                  "home": {"name": "Yankees", "shortName": "NYY"},
+                  "away": {"name": "Dodgers", "shortName": "LAD"},
+                  "broadcasts": ["ESPN 2"]
+                },
+                {
+                  "id": "m2",
+                  "sport": "esports",
+                  "sportLabel": "eSports",
+                  "sportIcon": "🎮",
+                  "league": "CBLOL",
+                  "title": "LOUD x paiN",
+                  "state": "live",
+                  "statusLabel": "AO VIVO",
+                  "home": {"name": "LOUD", "shortName": "LOUD"},
+                  "away": {"name": "paiN", "shortName": "PNG"},
+                  "broadcasts": ["SporTV 3"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = BestCineTvMatchesParser.parseBestCineServerMatchesPayload(payload)
+        assertTrue(result != null)
+        assertEquals(BestCineMatchesSource.BESTCINE_SERVER, result.source)
+        assertEquals(listOf("futebol", "beisebol", "automobilismo", "esports"), result.sportPills.map { it.id })
+        assertEquals("Corridas", result.sportPills[2].label)
+        assertEquals("🎮", result.sportPills[3].icon)
+        assertEquals("beisebol", result.matches[0].sportKey)
+        assertEquals("⚾", result.matches[0].sportIcon)
+        assertEquals("esports", result.matches[1].sportKey)
+        assertEquals("eSports", result.matches[1].sportLabel)
+    }
 }

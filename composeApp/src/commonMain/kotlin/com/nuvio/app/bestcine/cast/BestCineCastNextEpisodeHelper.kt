@@ -65,6 +65,7 @@ object BestCineCastNextEpisodeMatcher {
         }
         if (playable.isEmpty()) return null
 
+        val isOriginalBrazilian = isBrazilianProvider(context.providerAddonId, context.providerName)
         val currentText = buildSourceText(
             name = context.streamName,
             title = null,
@@ -72,18 +73,45 @@ object BestCineCastNextEpisodeMatcher {
             filename = context.streamFilename,
             extra = context.bingeGroup,
         )
-        val targetLang = detectAudioLanguageClass(currentText)
+        val targetLang = detectAudioLanguageClass(currentText, isBrazilianSource = isOriginalBrazilian)
         val targetResolution = detectResolution(currentText)
+        val enforceSameAddon = !context.providerAddonId.isNullOrBlank() || !context.providerName.isNullOrBlank()
 
-        // 1. Mesma fonte exata por bingeGroup
+        // Escopo rigoroso:
+        // - Nunca salta de HTTP (ex.: BestCine) para P2P (ex.: Torrentio) nem troca de addon automaticamente.
+        // - Se o usuário estava em BestCine HTTP, só considera fontes HTTP do mesmo addon;
+        //   se estava em P2P, permanece no mesmo addon/transporte.
+        val scopedPlayable = playable.filter { stream ->
+            val candP2p = streamIsP2p(stream)
+            val transportOk = candP2p == context.wasP2p
+            val addonOk = !enforceSameAddon || isSameAddon(stream, context)
+            transportOk && addonOk
+        }
+        if (scopedPlayable.isEmpty()) return null
+
+        // 1. Mesma fonte exata por bingeGroup (validando idioma para nunca trocar Dublado <-> Legendado)
         val targetBinge = context.bingeGroup?.trim()?.takeIf { it.isNotEmpty() }
         if (targetBinge != null) {
-            val exactMatches = playable.filter { stream ->
-                stream.behaviorHints.bingeGroup?.trim().equals(targetBinge, ignoreCase = true)
+            val exactMatches = scopedPlayable.filter { stream ->
+                if (!stream.behaviorHints.bingeGroup?.trim().equals(targetBinge, ignoreCase = true)) {
+                    return@filter false
+                }
+                if (targetLang == AudioLanguageClass.UNKNOWN) return@filter true
+                val candText = buildSourceText(
+                    name = stream.name,
+                    title = stream.title,
+                    subtitle = stream.description,
+                    filename = stream.behaviorHints.filename,
+                    extra = stream.behaviorHints.bingeGroup,
+                )
+                val candLang = detectAudioLanguageClass(
+                    text = candText,
+                    isBrazilianSource = isBrazilianProvider(stream.addonId, stream.addonName),
+                )
+                candLang == AudioLanguageClass.UNKNOWN || candLang == targetLang
             }
             if (exactMatches.isNotEmpty()) {
-                val chosen = exactMatches.firstOrNull { streamIsP2p(it) == context.wasP2p }
-                    ?: exactMatches.first()
+                val chosen = exactMatches.first()
                 return MatchResult(
                     stream = chosen,
                     kind = MatchKind.EXACT_BINGE_GROUP,
@@ -92,7 +120,7 @@ object BestCineCastNextEpisodeMatcher {
             }
         }
 
-        val analyzed = playable.mapIndexed { index, stream ->
+        val analyzed = scopedPlayable.mapIndexed { index, stream ->
             val candText = buildSourceText(
                 name = stream.name,
                 title = stream.title,
@@ -103,7 +131,10 @@ object BestCineCastNextEpisodeMatcher {
             AnalyzedCandidate(
                 index = index,
                 stream = stream,
-                lang = detectAudioLanguageClass(candText),
+                lang = detectAudioLanguageClass(
+                    text = candText,
+                    isBrazilianSource = isBrazilianProvider(stream.addonId, stream.addonName),
+                ),
                 resolution = detectResolution(candText),
                 isP2p = streamIsP2p(stream),
                 sameAddon = isSameAddon(stream, context),
@@ -271,17 +302,31 @@ object BestCineCastNextEpisodeMatcher {
         .joinToString("\n")
         .lowercase()
 
-    private fun detectAudioLanguageClass(text: String): AudioLanguageClass {
+    private fun isBrazilianProvider(addonId: String?, addonName: String?): Boolean {
+        val blob = "${addonId.orEmpty()} ${addonName.orEmpty()}".lowercase()
+        return blob.contains("bestcine")
+    }
+
+    private fun detectAudioLanguageClass(
+        text: String,
+        isBrazilianSource: Boolean = false,
+    ): AudioLanguageClass {
         if (text.isBlank()) return AudioLanguageClass.UNKNOWN
         val hasExplicitDub = EXPLICIT_DUB_REGEX.containsMatchIn(text)
         val hasExplicitLeg = EXPLICIT_LEG_REGEX.containsMatchIn(text)
+        val hasDual = DUAL_AUDIO_REGEX.containsMatchIn(text)
         val hasPtHint = PT_HINT_REGEX.containsMatchIn(text)
         val hasOrigHint = ORIG_HINT_REGEX.containsMatchIn(text)
         return when {
+            // "Legendado PT-BR" / "Leg" explícito sempre vence dicas de PT-BR
+            hasExplicitLeg && !hasExplicitDub -> AudioLanguageClass.SUBTITLED_OR_ORIG
             hasExplicitDub -> AudioLanguageClass.DUBBED_OR_PT
-            hasExplicitLeg -> AudioLanguageClass.SUBTITLED_OR_ORIG
-            hasPtHint && !hasOrigHint -> AudioLanguageClass.DUBBED_OR_PT
-            hasPtHint && text.contains("dual") -> AudioLanguageClass.DUBBED_OR_PT
+            // "Dual Audio" em addon brasileiro ou acompanhado de PT-BR/🇧🇷 indica áudio PT-BR disponível;
+            // em Torrentio/externos sem PT-BR (ex.: Dual Audio EN+JP), não é dublado PT-BR.
+            hasDual && (isBrazilianSource || hasPtHint) -> AudioLanguageClass.DUBBED_OR_PT
+            // Bandeira 🇧🇷 sozinha em addon brasileiro indica áudio PT-BR;
+            // em addons externos (Torrentio), 🇧🇷 costuma indicar apenas legenda PT-BR.
+            isBrazilianSource && hasPtHint && !hasOrigHint -> AudioLanguageClass.DUBBED_OR_PT
             hasOrigHint && !hasPtHint -> AudioLanguageClass.SUBTITLED_OR_ORIG
             else -> AudioLanguageClass.UNKNOWN
         }
@@ -315,7 +360,8 @@ object BestCineCastNextEpisodeMatcher {
             .toSet()
     }
 
-    private val EXPLICIT_DUB_REGEX = Regex("""\b(dublado|dub|dual(?:\s*[aá]udio)?|nacional|[aá]udio\s*br|multi)\b""")
+    private val EXPLICIT_DUB_REGEX = Regex("""\b(dublado|dub|nacional|[aá]udio\s*br)\b""")
+    private val DUAL_AUDIO_REGEX = Regex("""\bdual(?:\s*[aá]udio)?\b""")
     private val EXPLICIT_LEG_REGEX = Regex("""\b(legendado|leg|subbed)\b""")
     private val PT_HINT_REGEX = Regex("""\b(pt-?br|ptbr|portugu[eê]s|portuguese)\b|🇧🇷|🇵🇹""")
     private val ORIG_HINT_REGEX = Regex("""\b(english|ingl[eê]s|original)\b|🇬🇧|🇺🇸""")

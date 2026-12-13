@@ -18,7 +18,9 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -164,7 +166,11 @@ actual object AppUpdaterPlatform {
 
     private fun launchInstaller(updateFile: File) {
         val command = when (currentOs) {
-            DesktopUpdaterOs.WINDOWS -> windowsInstallerCommand(updateFile)
+            DesktopUpdaterOs.WINDOWS -> windowsInstallerCommand(
+                updateFile = updateFile,
+                appExecutablePath = windowsLauncherPath(),
+                currentPid = ProcessHandle.current().pid(),
+            )
             DesktopUpdaterOs.MACOS -> listOf("open", updateFile.absolutePath)
             DesktopUpdaterOs.LINUX -> linuxInstallerCommand(
                 method = linuxInstallMethod,
@@ -236,12 +242,95 @@ private fun desktopArchitectureFragments(): List<String> {
     }
 }
 
-internal fun windowsInstallerCommand(updateFile: File): List<String> {
+private const val windowsExitWaitTicks = 150
+
+private fun windowsLauncherPath(): String? = windowsLauncherPathFrom(
+    jpackageAppPath = System.getProperty(jpackageAppPathProperty),
+    processCommand = ProcessHandle.current().info().command().orElse(null),
+)
+
+internal fun windowsLauncherPathFrom(
+    jpackageAppPath: String?,
+    processCommand: String?,
+): String? {
+    jpackageAppPath?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val cmd = processCommand?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val lowerName = cmd.substringAfterLast('\\').substringAfterLast('/').lowercase(Locale.ROOT)
+    if (lowerName == "java.exe" || lowerName == "javaw.exe" || lowerName == javaExecutableName) {
+        return null
+    }
+    return cmd
+}
+
+private fun windowsPowerShellExecutable(): String {
+    val systemRoot = System.getenv("SystemRoot")?.takeIf { it.isNotBlank() } ?: "C:\\Windows"
+    val fullPath = File(systemRoot, "System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+    return if (fullPath.exists()) fullPath.absolutePath else "powershell.exe"
+}
+
+internal fun windowsMsiUpdateScript(
+    msiPath: String,
+    appExecutablePath: String?,
+    currentPid: Long,
+    defaultExeRelativePath: String = "BestCine\\BestCine.exe",
+): String {
+    val msiQuoted = psSingleQuote(msiPath)
+    val appQuoted = psSingleQuote(appExecutablePath.orEmpty())
+    val fallbackRelQuoted = psSingleQuote(defaultExeRelativePath)
+    return buildString {
+        appendLine("\$msi = $msiQuoted")
+        appendLine("\$msiArg = '\"' + \$msi + '\"'")
+        appendLine("\$exe = $appQuoted")
+        appendLine("if (-not \$exe) { \$exe = Join-Path \$env:ProgramFiles $fallbackRelQuoted }")
+        if (currentPid > 0L) {
+            appendLine("for (\$i = 0; \$i -lt $windowsExitWaitTicks; \$i++) {")
+            appendLine("  if (-not (Get-Process -Id $currentPid -ErrorAction SilentlyContinue)) { break }")
+            appendLine("  Start-Sleep -Milliseconds 100")
+            appendLine("}")
+            appendLine("Start-Sleep -Milliseconds 300")
+        }
+        appendLine("\$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', \$msiArg, '/passive', '/norestart') -Wait -PassThru")
+        appendLine("\$code = if (\$p) { \$p.ExitCode } else { 1 }")
+        appendLine("if (\$code -eq 0 -or \$code -eq 3010) {")
+        appendLine("  Remove-Item -LiteralPath \$msi -Force -ErrorAction SilentlyContinue")
+        appendLine("  if (\$exe -and (Test-Path -LiteralPath \$exe)) {")
+        appendLine("    Start-Process -FilePath \$exe")
+        appendLine("  }")
+        appendLine("} elseif (\$code -ne 1602) {")
+        appendLine("  Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', \$msiArg)")
+        appendLine("}")
+    }
+}
+
+private fun psSingleQuote(value: String): String = "'" + value.replace("'", "''") + "'"
+
+internal fun windowsInstallerCommand(
+    updateFile: File,
+    appExecutablePath: String? = null,
+    currentPid: Long = 0L,
+    powerShellExecutable: String = windowsPowerShellExecutable(),
+): List<String> {
     if (!updateFile.extension.equals("msi", ignoreCase = true)) {
         return listOf(updateFile.absolutePath)
     }
 
-    return listOf("msiexec", "/i", updateFile.absolutePath)
+    val script = windowsMsiUpdateScript(
+        msiPath = updateFile.absolutePath,
+        appExecutablePath = appExecutablePath,
+        currentPid = currentPid,
+    )
+    val encoded = Base64.getEncoder().encodeToString(script.toByteArray(StandardCharsets.UTF_16LE))
+    return listOf(
+        powerShellExecutable,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-EncodedCommand",
+        encoded,
+    )
 }
 
 internal enum class LinuxInstallMethod {

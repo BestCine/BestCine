@@ -350,15 +350,15 @@ internal fun BestCineTvScreen(
     val isMatchesCategory = uiState.selectedCategory == BESTCINE_TV_MATCHES_CATEGORY
     val filteredMatches = remember(
         availableMatches,
-        uiState.matchesState.selectedSportCategory,
+        uiState.matchesState.selectedSportKey,
         uiState.searchQuery,
         uiState.categorySearchQuery,
     ) {
-        val selectedSport = uiState.matchesState.selectedSportCategory
+        val selectedSport = uiState.matchesState.selectedSportKey
         val bySport = if (selectedSport == null) {
             availableMatches
         } else {
-            availableMatches.filter { it.sportCategory == selectedSport }
+            availableMatches.filter { it.sportKey == selectedSport }
         }
         val q = uiState.searchQuery.trim().ifEmpty {
             val leftQ = uiState.categorySearchQuery.trim()
@@ -835,7 +835,7 @@ internal fun BestCineTvScreen(
                         openingChannelId = uiState.openingChannelId,
                         isCompactMobile = isCompactMobile,
                         bottomOverlayPadding = bottomNavOverlayPadding,
-                        onSelectSportCategory = BestCineTvRepository::setSelectedSportCategory,
+                        onSelectSportKey = BestCineTvRepository::setSelectedSportKey,
                         onRetry = {
                             scope.launch { BestCineTvRepository.ensureMatchesLoaded(forceRefresh = true) }
                         },
@@ -3331,7 +3331,7 @@ private fun matchMatchesSearchQuery(match: BestCineSportsMatch, query: String): 
     val q = BestCineTvMatchesParser.foldPortugueseAccents(query.trim()).lowercase()
     if (q.isEmpty()) return true
     val fields = listOfNotNull(
-        match.sportCategory.label,
+        match.sportLabel,
         match.league,
         match.title,
         match.home?.name,
@@ -3350,16 +3350,16 @@ private fun BestCineTvMatchesPanel(
     openingChannelId: String?,
     isCompactMobile: Boolean,
     bottomOverlayPadding: Dp,
-    onSelectSportCategory: (BestCineSportCategory?) -> Unit,
+    onSelectSportKey: (String?) -> Unit,
     onRetry: () -> Unit,
     onSelectChannel: (BestCineTvChannel) -> Unit,
     onSearchBroadcast: (String) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
     var openMatchId by remember { mutableStateOf<String?>(null) }
-    val sportCounts = remember(availableMatches) {
-        BestCineSportCategory.entries.map { category ->
-            category to availableMatches.count { it.sportCategory == category }
+    val sportCounts = remember(availableMatches, matchesState.sportPills) {
+        matchesState.sportPills.map { pill ->
+            pill to availableMatches.count { it.sportKey == pill.id }
         }
     }
 
@@ -3417,20 +3417,20 @@ private fun BestCineTvMatchesPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         item(key = "sport_all") {
-                            val selected = matchesState.selectedSportCategory == null
+                            val selected = matchesState.selectedSportKey == null
                             BestCineSportFilterChip(
                                 label = "Todos (${availableMatches.size})",
                                 selected = selected,
-                                onClick = { onSelectSportCategory(null) },
+                                onClick = { onSelectSportKey(null) },
                             )
                         }
-                        items(sportCounts, key = { it.first.name }) { (sport, count) ->
-                            val selected = matchesState.selectedSportCategory == sport
+                        items(sportCounts, key = { it.first.id }) { (pill, count) ->
+                            val selected = matchesState.selectedSportKey == pill.id
                             BestCineSportFilterChip(
-                                label = "${sport.icon} ${sport.label} ($count)",
+                                label = "${pill.icon} ${pill.label} ($count)",
                                 selected = selected,
                                 onClick = {
-                                    onSelectSportCategory(if (selected) null else sport)
+                                    onSelectSportKey(if (selected) null else pill.id)
                                 },
                             )
                         }
@@ -3438,12 +3438,14 @@ private fun BestCineTvMatchesPanel(
                 }
 
                 if (matches.isEmpty()) {
-                    val selectedSport = matchesState.selectedSportCategory
+                    val selectedPill = matchesState.selectedSportKey?.let { key ->
+                        matchesState.sportPills.firstOrNull { it.id == key }
+                    }
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = when {
                                 availableMatches.isEmpty() -> "Nenhum jogo com transmissão disponível nos seus canais agora."
-                                selectedSport != null -> "Nenhum evento de ${selectedSport.label} com transmissão disponível nos seus canais."
+                                selectedPill != null -> "Nenhum evento de ${selectedPill.label} com transmissão disponível nos seus canais."
                                 else -> "Nenhum evento encontrado para esse filtro."
                             },
                             style = MaterialTheme.typography.bodyLarge,
@@ -3479,6 +3481,7 @@ private fun BestCineTvMatchesPanel(
                         item(key = "matches_footer") {
                             Text(
                                 text = when (matchesState.source) {
+                                    BestCineMatchesSource.BESTCINE_SERVER -> "Jogos e canais: BestCine (FutebolnaTV, ESPN e grade ao vivo)."
                                     BestCineMatchesSource.ESPN -> "Placares e eventos: ESPN."
                                     BestCineMatchesSource.FUTEBOL_NA_TV_AND_ESPN -> "Jogos e canais: FutebolnaTV e ESPN."
                                     BestCineMatchesSource.FUTEBOL_NA_TV -> "Jogos e canais: FutebolnaTV."
@@ -3587,7 +3590,7 @@ private fun BestCineTvMatchCard(
                     )
                 }
                 Text(
-                    text = "${match.sportCategory.icon} ${match.league}",
+                    text = "${match.sportIcon} ${match.league}",
                     style = MaterialTheme.typography.labelMedium,
                     color = tokens.colors.textSecondary,
                     maxLines = 1,

@@ -1154,11 +1154,10 @@ object BestCineCastController {
                 lastSourceUrl = resolvedUrl,
             )
             // Se usou fallback (outra fonte ou resolução menor), preserva a preferência
-            // original (bingeGroup / servidor / resolução) para tentar voltar a ela no episódio seguinte.
+            // original (bingeGroup / servidor / resolução / transporte) para tentar voltar a ela no episódio seguinte.
             val nextSeriesCtx = if (matchResult.isFallback) {
                 seriesCtx.copy(
                     currentEpisode = nextEp,
-                    wasP2p = isNextP2p,
                     playbackSessionTemplate = updatedSessionTemplate,
                 )
             } else {
@@ -1212,18 +1211,19 @@ object BestCineCastController {
             PlayerStreamsRepository.episodeStreamsState.collectLatest { streamsState ->
                 val allStreams = streamsState.groups.flatMap { it.streams }
                 val isLoading = streamsState.isAnyLoading || streamsState.groups.any { it.isLoading }
+                val hasResolvedResponse = streamsState.groups.isNotEmpty() || streamsState.emptyStateReason != null
                 val match = BestCineCastNextEpisodeMatcher.findSameSourceStream(allStreams, seriesCtx)
                 when {
                     match != null && match.kind == BestCineCastNextEpisodeMatcher.MatchKind.EXACT_BINGE_GROUP -> {
                         if (!settled.isCompleted) settled.complete(match)
                     }
-                    !isLoading -> {
+                    !isLoading && hasResolvedResponse -> {
                         if (!settled.isCompleted) settled.complete(match)
                     }
                 }
             }
         }
-        val result = withTimeoutOrNull(14_000L) { settled.await() }
+        val result = withTimeoutOrNull(20_000L) { settled.await() }
         collectorJob.cancel()
         if (result != null) return result
         val finalStreams = PlayerStreamsRepository.episodeStreamsState.value.groups.flatMap { it.streams }

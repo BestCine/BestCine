@@ -259,6 +259,114 @@ class BestCineCastNextEpisodeHelperTest {
     }
 
     @Test
+    fun matcherNeverJumpsFromBestCineHttpToTorrentioP2pAndStepsDownInsideBestCine() {
+        val ctx = baseContext(
+            bingeGroup = "bestcine-kratos-dub-1080p",
+            providerAddonId = "addon:bestcine",
+            providerName = "BestCine",
+            streamName = "BestCine 1080p",
+            streamSubtitle = "Servidor Kratos • Dublado • 1080p",
+            wasP2p = false,
+        )
+        val streams = listOf(
+            StreamItem(
+                name = "Torrentio\n1080p",
+                description = "Show.S01E02.1080p.MULTI.WEB-DL 🇧🇷",
+                infoHash = "0123456789abcdef0123456789abcdef01234567",
+                addonName = "Torrentio",
+                addonId = "addon:torrentio",
+            ),
+            StreamItem(
+                name = "Torrentio\n1080p",
+                description = "Show.S01E02.1080p.Dual.Audio 🇧🇷",
+                infoHash = "1123456789abcdef0123456789abcdef01234567",
+                addonName = "Torrentio",
+                addonId = "addon:torrentio",
+            ),
+            StreamItem(
+                name = "BestCine 720p",
+                description = "Servidor Apollo • Dublado • 720p",
+                url = "https://cdn.example.test/ep2-dub-720.mp4",
+                addonName = "BestCine",
+                addonId = "addon:bestcine",
+            ),
+        )
+
+        val match = BestCineCastNextEpisodeMatcher.findSameSourceStream(streams, ctx)
+        assertNotNull(match)
+        assertEquals(BestCineCastNextEpisodeMatcher.MatchKind.LOWER_RESOLUTION_FALLBACK, match.kind)
+        assertEquals("720p", match.matchedResolutionLabel)
+        assertEquals("https://cdn.example.test/ep2-dub-720.mp4", match.stream.url)
+    }
+
+    @Test
+    fun matcherReturnsNullInsteadOfSwitchingToTorrentioOrMultiSubtitled() {
+        val ctx = baseContext(
+            bingeGroup = "bestcine-kratos-dub-1080p",
+            providerAddonId = "addon:bestcine",
+            providerName = "BestCine",
+            streamName = "BestCine 1080p",
+            streamSubtitle = "Servidor Kratos • Dublado • 1080p",
+            wasP2p = false,
+        )
+        val streams = listOf(
+            StreamItem(
+                name = "BestCine 1080p",
+                description = "Servidor Zeus • Legendado PT-BR • 1080p",
+                url = "https://cdn.example.test/ep2-leg-1080.mp4",
+                addonName = "BestCine",
+                addonId = "addon:bestcine",
+            ),
+            StreamItem(
+                name = "Torrentio\n1080p",
+                description = "Show.S01E02.1080p.MULTI.WEB-DL 🇬🇧 🇧🇷",
+                infoHash = "0123456789abcdef0123456789abcdef01234567",
+                addonName = "Torrentio",
+                addonId = "addon:torrentio",
+            ),
+            StreamItem(
+                name = "Torrentio\n1080p",
+                description = "Show.S01E02.1080p.WEB-DL 🇧🇷",
+                infoHash = "2123456789abcdef0123456789abcdef01234567",
+                addonName = "Torrentio",
+                addonId = "addon:torrentio",
+            ),
+        )
+
+        assertNull(BestCineCastNextEpisodeMatcher.findSameSourceStream(streams, ctx))
+    }
+
+    @Test
+    fun matcherOnTorrentioP2pDoesNotTreatMultiAsPortugueseDubbed() {
+        val ctx = baseContext(
+            bingeGroup = null,
+            providerAddonId = "addon:torrentio",
+            providerName = "Torrentio",
+            streamName = "Torrentio\n1080p",
+            streamSubtitle = "Show.S01E01.1080p.Dublado.PT-BR",
+            wasP2p = true,
+        )
+        val streams = listOf(
+            StreamItem(
+                name = "Torrentio\n1080p",
+                description = "Show.S01E02.1080p.MULTI.WEB-DL 🇬🇧 🇫🇷",
+                infoHash = "3123456789abcdef0123456789abcdef01234567",
+                addonName = "Torrentio",
+                addonId = "addon:torrentio",
+            ),
+            StreamItem(
+                name = "Torrentio\n1080p",
+                description = "Show.S01E02.1080p.Dual.Audio 🇬🇧 🇯🇵",
+                infoHash = "4123456789abcdef0123456789abcdef01234567",
+                addonName = "Torrentio",
+                addonId = "addon:torrentio",
+            ),
+        )
+
+        assertNull(BestCineCastNextEpisodeMatcher.findSameSourceStream(streams, ctx))
+    }
+
+    @Test
     fun completionDetectorBlocksFalsePositivesAndTriggersAtRealEnd() {
         val detector = BestCineCastCompletionDetector(initialDurationSec = 2400) // 40 min
 
