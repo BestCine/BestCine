@@ -23,6 +23,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.deeplink.WindowsProtocolRegistrar
 import com.nuvio.app.core.deeplink.handleAppUrl
 import com.nuvio.app.core.diagnostics.SentryInitializer
 import com.nuvio.app.core.ui.NuvioTheme
@@ -54,12 +55,34 @@ import com.nuvio.app.bestcine.BestCineWebView2Bootstrapper
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.bestcine_app_icon
 import java.awt.Desktop
+import java.awt.Frame
 import javax.imageio.ImageIO
 import java.awt.Color as AwtColor
 import javax.swing.JComponent
+import javax.swing.SwingUtilities
 
 private val NuvioDesktopNativeBackground = AwtColor(0x07, 0x0B, 0x14)
 private const val MacosDarkAquaAppearance = "NSAppearanceNameDarkAqua"
+
+@Volatile
+private var desktopPrimaryWindow: java.awt.Window? = null
+
+private fun bringDesktopWindowToFront() {
+    SwingUtilities.invokeLater {
+        val target = desktopPrimaryWindow ?: return@invokeLater
+        runCatching {
+            if (target is Frame && (target.extendedState and Frame.ICONIFIED) != 0) {
+                target.extendedState = target.extendedState and Frame.ICONIFIED.inv()
+            }
+            target.isVisible = true
+            val wasAlwaysOnTop = target.isAlwaysOnTop
+            target.isAlwaysOnTop = true
+            target.toFront()
+            target.requestFocus()
+            target.isAlwaysOnTop = wasAlwaysOnTop
+        }
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
@@ -74,6 +97,17 @@ fun main(args: Array<String>) {
     configureDesktopChrome()
     configureLinuxSwingGlobalsBeforeAwt()
     installDesktopOpenUriHandler()
+    val launchUrls = args.asSequence().map(String::trim).filter(::isDesktopAppUrl).toList()
+    if (WindowsProtocolRegistrar.forwardToRunningInstanceIfAny(launchUrls)) {
+        return
+    }
+    WindowsProtocolRegistrar.registerProtocolAsync()
+    WindowsProtocolRegistrar.startBridgeListener { incomingUrl ->
+        if (isDesktopAppUrl(incomingUrl)) {
+            handleAppUrl(incomingUrl)
+            bringDesktopWindowToFront()
+        }
+    }
     handleDesktopLaunchArgs(args)
     BestCineWebView2Bootstrapper.ensureInstalledAsync()
     preloadNativePlayerBridgeAsync()
@@ -167,6 +201,14 @@ fun main(args: Array<String>) {
                 }
             }
 
+            DisposableEffect(window) {
+                desktopPrimaryWindow = window
+                onDispose {
+                    if (desktopPrimaryWindow === window) {
+                        desktopPrimaryWindow = null
+                    }
+                }
+            }
             LaunchedEffect(window) {
                 applyNativeDesktopWindowChrome(window)
                 installLinuxExtendedMouseButtons()
@@ -315,7 +357,9 @@ private fun handleDesktopLaunchArgs(args: Array<String>) {
 }
 
 private fun isDesktopAppUrl(value: String): Boolean =
-    value.startsWith("nuvio://", ignoreCase = true) ||
+    value.startsWith("bestcine://", ignoreCase = true) ||
+        value.startsWith("https://bestcine.github.io/party", ignoreCase = true) ||
+        value.startsWith("nuvio://", ignoreCase = true) ||
         value.startsWith("stremio://", ignoreCase = true)
 
 private object DesktopSafeUriHandler : UriHandler {

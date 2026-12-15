@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.nuvio.app.core.network.ServerConfigurationRepository
+import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.profiles.AvatarRepository
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -54,6 +54,11 @@ import nuvio.composeapp.generated.resources.party_control_everyone
 import nuvio.composeapp.generated.resources.party_control_host_only
 import nuvio.composeapp.generated.resources.party_ended
 import nuvio.composeapp.generated.resources.party_episode_format
+import nuvio.composeapp.generated.resources.party_error_apoiador_channel_required
+import nuvio.composeapp.generated.resources.party_error_already_hosting
+import nuvio.composeapp.generated.resources.party_error_already_in_party
+import nuvio.composeapp.generated.resources.party_error_apoiador_quality_required
+import nuvio.composeapp.generated.resources.party_error_apoiador_required
 import nuvio.composeapp.generated.resources.party_error_ended
 import nuvio.composeapp.generated.resources.party_error_full
 import nuvio.composeapp.generated.resources.party_error_network
@@ -64,6 +69,8 @@ import nuvio.composeapp.generated.resources.party_media_changed
 import nuvio.composeapp.generated.resources.party_member_joined
 import nuvio.composeapp.generated.resources.party_member_left
 import nuvio.composeapp.generated.resources.party_removed
+import nuvio.composeapp.generated.resources.party_removed_channel
+import nuvio.composeapp.generated.resources.party_removed_quality
 import nuvio.composeapp.generated.resources.party_sign_in_required
 import nuvio.composeapp.generated.resources.party_status_buffering
 import nuvio.composeapp.generated.resources.party_status_choosing
@@ -97,10 +104,9 @@ internal fun PartyAvatar(
     presence: PartyPresenceState? = null,
     ringColor: Color = MaterialTheme.nuvio.colors.background,
 ) {
-    val storage = "${ServerConfigurationRepository.active.value.backendUrl}/storage/v1/object/"
     PartyAvatar(
         name = member.displayName,
-        imageUrl = member.avatarUrl?.takeIf { it.startsWith(storage) },
+        imageUrl = member.avatarUrl?.takeIf(::isSafePartyAvatarUrl),
         color = member.avatarColor,
         modifier = modifier,
         size = size,
@@ -306,13 +312,21 @@ internal fun OpenSeat(
 
 @Composable
 internal fun rememberProfileAvatar(): ProfileAvatar {
+    val accountState by BestCineAccountRepository.state.collectAsStateWithLifecycle()
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val avatars by AvatarRepository.avatars.collectAsStateWithLifecycle()
+    val accountUser = accountState.session?.user
     val profile = profileState.activeProfile
     val avatar = profile?.avatarId?.let { id -> avatars.firstOrNull { it.id == id } }
+    val displayName = sanitizePartyDisplayName(
+        raw = accountUser?.nome,
+        fallback = profile?.name.orEmpty(),
+    )
+    val imageUrl = accountUser?.avatar?.takeIf(::isSafePartyAvatarUrl)
+        ?: profile?.let { profileAvatarImageUrl(it, avatar) }
     return ProfileAvatar(
-        name = profile?.name.orEmpty(),
-        imageUrl = profile?.let { profileAvatarImageUrl(it, avatar) },
+        name = displayName,
+        imageUrl = imageUrl,
         color = profile?.avatarColorHex,
     )
 }
@@ -343,6 +357,11 @@ internal val PartyError.messageRes: StringResource
         PartyError.Ended -> Res.string.party_error_ended
         PartyError.RateLimited -> Res.string.party_error_rate_limited
         PartyError.SignInRequired -> Res.string.party_sign_in_required
+        PartyError.ApoiadorRequired -> Res.string.party_error_apoiador_required
+        PartyError.ApoiadorQualityRequired -> Res.string.party_error_apoiador_quality_required
+        PartyError.ApoiadorChannelRequired -> Res.string.party_error_apoiador_channel_required
+        PartyError.AlreadyHosting -> Res.string.party_error_already_hosting
+        PartyError.AlreadyInParty -> Res.string.party_error_already_in_party
         PartyError.Unavailable -> Res.string.party_unavailable
         PartyError.Network -> Res.string.party_error_network
     }
@@ -385,6 +404,8 @@ internal suspend fun PartyEvent.message(): String = when (this) {
     is PartyEvent.MemberJoined -> getString(Res.string.party_member_joined, name)
     is PartyEvent.MemberLeft -> getString(Res.string.party_member_left, name)
     PartyEvent.Removed -> getString(Res.string.party_removed)
+    PartyEvent.RemovedByQuality -> getString(Res.string.party_removed_quality)
+    PartyEvent.RemovedByChannel -> getString(Res.string.party_removed_channel)
     PartyEvent.Ended -> getString(Res.string.party_ended)
     is PartyEvent.MediaChanged -> getString(Res.string.party_media_changed, media.title)
     is PartyEvent.ControlChanged -> getString(

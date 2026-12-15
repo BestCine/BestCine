@@ -113,9 +113,12 @@ import com.nuvio.app.features.settings.SettingsScreen
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.isDesktop
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LiveTv
 import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.bestcine.tv.BestCineTvScreen
+import com.nuvio.app.features.party.PartyHubScreen
+import com.nuvio.app.features.party.PartyMedia
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.NuvioNavigator
@@ -214,6 +217,7 @@ internal data class AppTabActions(
     val onRequestedSettingsPageConsumed: () -> Unit = {},
     val onInitialHomeContentRendered: () -> Unit = {},
     val onPlayBestCineTv: ((PlayerLaunch) -> Unit)? = null,
+    val onOpenPartyMedia: ((PartyMedia) -> Unit)? = null,
 )
 
 @Composable
@@ -290,6 +294,21 @@ internal fun AppTabHost(
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
                     onPlayFullscreen = { launch -> actions.onPlayBestCineTv?.invoke(launch) },
+                    onOpenPartyMedia = actions.onOpenPartyMedia,
+                )
+            }
+
+            AppScreenTab.Party -> {
+                val activeNativeTab by NativeTabBridge.activeNativeTab.collectAsStateWithLifecycle()
+                val isPartyTabVisible = selectedTab == AppScreenTab.Party &&
+                    state.tabsRouteActiveState.value &&
+                    (activeNativeTab == null || activeNativeTab == NativeNavigationTab.Party)
+                PartyHubScreen(
+                    isSelectedTab = isPartyTabVisible,
+                    topChromePadding = state.topChromePadding,
+                    onOpenJoinWithCode = actions.onWatchPartySettingsClick,
+                    onOpenPartyMedia = { media -> actions.onOpenPartyMedia?.invoke(media) },
+                    modifier = contentModifier,
                 )
             }
 
@@ -588,6 +607,28 @@ internal fun TabletFloatingTopBar(
                                 contentDescription = "TV",
                                 modifier = Modifier.size(navIconSize),
                                 tint = if (selectedTab == AppScreenTab.Tv) {
+                                    tokens.colors.textPrimary
+                                } else {
+                                    Color.White.copy(alpha = 0.70f)
+                                },
+                            )
+                        },
+                    )
+                    TabletTopPillItem(
+                        label = "Party",
+                        selected = selectedTab == AppScreenTab.Party,
+                        onClick = { onTabSelected(AppScreenTab.Party) },
+                        labelFraction = labelFraction,
+                        pillHeight = pillHeight,
+                        expandedHorizontalPadding = expandedHorizontalPadding,
+                        collapsedHorizontalPadding = iconCollapsedPadding,
+                        textStyle = labelTextStyle,
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = "Party",
+                                modifier = Modifier.size(navIconSize),
+                                tint = if (selectedTab == AppScreenTab.Party) {
                                     tokens.colors.textPrimary
                                 } else {
                                     Color.White.copy(alpha = 0.70f)
@@ -978,6 +1019,20 @@ internal fun DesktopHoverSidebar(
                     Icon(
                         imageVector = Icons.Rounded.LiveTv,
                         contentDescription = "TV",
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                DesktopSidebarItem(
+                    id = "sidebar_party",
+                    label = "Party",
+                    selected = selectedTab == AppScreenTab.Party,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.Party) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = "Party",
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )

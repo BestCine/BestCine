@@ -8,22 +8,31 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -63,8 +73,14 @@ import nuvio.composeapp.generated.resources.party_switch
 import nuvio.composeapp.generated.resources.party_switch_confirm
 import nuvio.composeapp.generated.resources.party_switch_message
 import nuvio.composeapp.generated.resources.party_switch_title
+import nuvio.composeapp.generated.resources.party_sync_now
+import nuvio.composeapp.generated.resources.party_sync_room
 import nuvio.composeapp.generated.resources.party_title
 import nuvio.composeapp.generated.resources.party_unavailable
+import nuvio.composeapp.generated.resources.party_visibility_private
+import nuvio.composeapp.generated.resources.party_visibility_private_hint
+import nuvio.composeapp.generated.resources.party_visibility_public
+import nuvio.composeapp.generated.resources.party_visibility_public_warning
 import nuvio.composeapp.generated.resources.party_watch_with_party
 import org.jetbrains.compose.resources.stringResource
 
@@ -90,17 +106,20 @@ internal fun PartyPanel(
     playerMedia: PartyMedia,
     isSupported: Boolean,
     canStart: Boolean,
-    onStart: () -> Unit,
+    startBlockedError: PartyError? = null,
+    onStart: (Boolean) -> Unit,
     onSwitchParty: () -> Unit,
     onWatchWithParty: () -> Unit,
     onLeave: () -> Unit,
     onEnd: () -> Unit,
     onRemove: (PartyMember) -> Unit,
     onHostOnlyChange: (Boolean) -> Unit,
+    onPublicChange: (Boolean) -> Unit = PartyRepository::setPublic,
     canShareStream: Boolean,
     onSharingChange: (Boolean) -> Unit,
     behindMs: Long?,
     onCatchUp: () -> Unit,
+    onSyncNow: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -126,10 +145,17 @@ internal fun PartyPanel(
                 else -> PanelPage.Party
             }
             val crowded = page == PanelPage.Chat && keyboardCrowds(maxHeight)
+            val compactWidth = maxWidth < 310.dp
+            val horizontalPad = if (compactWidth) 14.dp else 24.dp
+            val topPad = when {
+                crowded -> 10.dp
+                compactWidth -> 16.dp
+                else -> 24.dp
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 24.dp, end = 24.dp, top = if (crowded) 12.dp else 24.dp),
+                    .padding(start = horizontalPad, end = horizontalPad, top = topPad),
             ) {
                 AnimatedVisibility(
                     visible = !crowded,
@@ -143,14 +169,14 @@ internal fun PartyPanel(
                                 onClick = onDismiss,
                             )
                         }
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(if (compactWidth) 12.dp else 20.dp))
                         if (party != null) {
                             PartyTabs(
                                 chatSelected = showChat,
                                 unread = unread,
                                 onSelect = onShowChatChange,
                             )
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(if (compactWidth) 12.dp else 16.dp))
                         }
                     }
                 }
@@ -166,6 +192,7 @@ internal fun PartyPanel(
                             busy = state.busy,
                             isSupported = isSupported,
                             canStart = canStart,
+                            startBlockedError = startBlockedError,
                             onStart = onStart,
                         )
                         target.page == PanelPage.Chat -> PartyChatContent(
@@ -177,12 +204,14 @@ internal fun PartyPanel(
                             playerMedia = playerMedia,
                             behindMs = behindMs,
                             onCatchUp = onCatchUp,
+                            onSyncNow = onSyncNow,
                             onSwitchParty = onSwitchParty,
                             onWatchWithParty = onWatchWithParty,
                             onLeave = onLeave,
                             onEnd = onEnd,
                             onRemove = onRemove,
                             onHostOnlyChange = onHostOnlyChange,
+                            onPublicChange = onPublicChange,
                             canShareStream = canShareStream,
                             onSharingChange = onSharingChange,
                         )
@@ -194,13 +223,98 @@ internal fun PartyPanel(
 }
 
 @Composable
+internal fun PartyInlinePanel(
+    state: PartyUiState,
+    showChat: Boolean,
+    onShowChatChange: (Boolean) -> Unit,
+    playerMedia: PartyMedia,
+    isSupported: Boolean,
+    canStart: Boolean,
+    startBlockedError: PartyError? = null,
+    hideTabs: Boolean = false,
+    onStart: (Boolean) -> Unit,
+    onSwitchParty: () -> Unit,
+    onWatchWithParty: () -> Unit,
+    onLeave: () -> Unit,
+    onEnd: () -> Unit,
+    onRemove: (PartyMember) -> Unit,
+    onHostOnlyChange: (Boolean) -> Unit,
+    onPublicChange: (Boolean) -> Unit = PartyRepository::setPublic,
+    modifier: Modifier = Modifier,
+) {
+    val unread by PartyChat.unread.collectAsStateWithLifecycle()
+    val party = state.party
+    val page = when {
+        party == null -> PanelPage.Start
+        showChat -> PanelPage.Chat
+        else -> PanelPage.Party
+    }
+    Column(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = party != null && !hideTabs,
+            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+        ) {
+            Column {
+                PartyTabs(
+                    chatSelected = showChat,
+                    unread = unread,
+                    onSelect = onShowChatChange,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        AnimatedContent(
+            targetState = PanelTarget(page, party),
+            contentKey = { it.page },
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(90)) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) { target ->
+            val current = target.party
+            when {
+                target.page == PanelPage.Start || current == null -> StartContent(
+                    busy = state.busy,
+                    isSupported = isSupported,
+                    canStart = canStart,
+                    startBlockedError = startBlockedError,
+                    onStart = onStart,
+                )
+                target.page == PanelPage.Chat -> PartyChatContent(
+                    members = current.members,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> PartyContent(
+                    party = current,
+                    playerMedia = playerMedia,
+                    behindMs = null,
+                    onCatchUp = {},
+                    onSwitchParty = onSwitchParty,
+                    onWatchWithParty = onWatchWithParty,
+                    onLeave = onLeave,
+                    onEnd = onEnd,
+                    onRemove = onRemove,
+                    onHostOnlyChange = onHostOnlyChange,
+                    onPublicChange = onPublicChange,
+                    canShareStream = false,
+                    onSharingChange = {},
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun StartContent(
     busy: Boolean,
     isSupported: Boolean,
     canStart: Boolean,
-    onStart: () -> Unit,
+    startBlockedError: PartyError?,
+    onStart: (Boolean) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
+    var isPublic by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -226,18 +340,88 @@ private fun StartContent(
         )
         when {
             !isSupported -> PartyNote(stringResource(Res.string.party_unavailable))
+            startBlockedError != null -> PartyNote(stringResource(startBlockedError.messageRes))
             !canStart -> PartyNote(stringResource(Res.string.party_sign_in_required))
-            else -> DialogButton(
-                text = stringResource(Res.string.party_start_action),
-                onClick = onStart,
-                style = DialogButtonStyle.Primary,
-                loading = busy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-            )
+            else -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VisibilityOptionPill(
+                        label = stringResource(Res.string.party_visibility_private),
+                        icon = Icons.Rounded.Lock,
+                        selected = !isPublic,
+                        onClick = { isPublic = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    VisibilityOptionPill(
+                        label = stringResource(Res.string.party_visibility_public),
+                        icon = Icons.Rounded.Public,
+                        selected = isPublic,
+                        onClick = { isPublic = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        if (isPublic) Res.string.party_visibility_public_warning else Res.string.party_visibility_private_hint,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isPublic) tokens.colors.accent else tokens.colors.textMuted,
+                )
+                DialogButton(
+                    text = stringResource(Res.string.party_start_action),
+                    onClick = { onStart(isPublic) },
+                    style = DialogButtonStyle.Primary,
+                    loading = busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
+            }
         }
         ExperimentalNote()
+    }
+}
+
+@Composable
+private fun VisibilityOptionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = MaterialTheme.nuvio
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) tokens.colors.accent.copy(alpha = 0.22f) else tokens.colors.surfaceCard,
+        border = BorderStroke(
+            1.dp,
+            if (selected) tokens.colors.accent else tokens.colors.borderDefault,
+        ),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) tokens.colors.accent else tokens.colors.textMuted,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) tokens.colors.textPrimary else tokens.colors.textSecondary,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -247,12 +431,14 @@ private fun PartyContent(
     playerMedia: PartyMedia,
     behindMs: Long?,
     onCatchUp: () -> Unit,
+    onSyncNow: (() -> Unit)? = null,
     onSwitchParty: () -> Unit,
     onWatchWithParty: () -> Unit,
     onLeave: () -> Unit,
     onEnd: () -> Unit,
     onRemove: (PartyMember) -> Unit,
     onHostOnlyChange: (Boolean) -> Unit,
+    onPublicChange: (Boolean) -> Unit = PartyRepository::setPublic,
     canShareStream: Boolean,
     onSharingChange: (Boolean) -> Unit,
 ) {
@@ -297,6 +483,7 @@ private fun PartyContent(
                 party = party,
                 onHostOnlyChange = onHostOnlyChange,
                 onSharingChange = onSharingChange,
+                onPublicChange = onPublicChange,
                 sharingNote = stringResource(Res.string.party_share_unavailable).takeUnless { canShareStream },
             )
         }
@@ -325,31 +512,39 @@ private fun PartyContent(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (party.isHost) {
-                    DialogButton(
-                        text = stringResource(Res.string.party_switch, playerMedia.displayTitle()),
-                        onClick = { confirmSwitch = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (confirmSwitch) {
+                        InlineConfirmCard(
+                            title = stringResource(Res.string.party_switch_title),
+                            message = stringResource(Res.string.party_switch_message, playerMedia.displayTitle()),
+                            confirmLabel = stringResource(Res.string.party_switch_confirm),
+                            confirmStyle = DialogButtonStyle.Primary,
+                            onConfirm = {
+                                confirmSwitch = false
+                                onSwitchParty()
+                            },
+                            onDismiss = { confirmSwitch = false },
+                        )
+                    } else {
+                        DialogButton(
+                            text = stringResource(Res.string.party_switch, playerMedia.displayTitle()),
+                            onClick = { confirmSwitch = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
+        }
+        if (onSyncNow != null && !party.media.isLiveTv && playerMedia.key == party.media.key) {
+            DialogButton(
+                text = stringResource(if (party.isHost) Res.string.party_sync_room else Res.string.party_sync_now),
+                onClick = onSyncNow,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         PartyActions(
             party = party,
             onLeave = onLeave,
             onEnd = onEnd,
-        )
-    }
-    if (confirmSwitch) {
-        ConfirmDialog(
-            title = stringResource(Res.string.party_switch_title),
-            message = stringResource(Res.string.party_switch_message, playerMedia.displayTitle()),
-            confirmLabel = stringResource(Res.string.party_switch_confirm),
-            confirmStyle = DialogButtonStyle.Primary,
-            onConfirm = {
-                confirmSwitch = false
-                onSwitchParty()
-            },
-            onDismiss = { confirmSwitch = false },
         )
     }
 }

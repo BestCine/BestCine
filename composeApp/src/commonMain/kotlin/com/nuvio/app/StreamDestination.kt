@@ -53,8 +53,10 @@ import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.resources.getString
 import androidx.compose.runtime.CompositionLocalProvider
 import com.nuvio.app.features.party.PartyRepository
+import com.nuvio.app.features.party.PartySync
 import com.nuvio.app.features.party.matches
 import com.nuvio.app.features.party.partyMediaKey
+import com.nuvio.app.features.party.selectPartyAutoPlayStream
 import com.nuvio.app.features.streams.LocalSharedStream
 import com.nuvio.app.features.streams.LocalStreamHighlight
 import com.nuvio.app.features.streams.SharedStream
@@ -405,6 +407,23 @@ internal fun StreamDestination(
         }
     }
 
+    val partyState by PartyRepository.state.collectAsStateWithLifecycle()
+    val partyStream by PartyRepository.sharedStream.collectAsStateWithLifecycle()
+    val party = partyState.party
+    val contentKey = partyMediaKey(
+        metaType = launch.parentMetaType ?: launch.type,
+        metaId = launch.parentMetaId ?: effectiveVideoId,
+        season = launch.seasonNumber,
+        episode = launch.episodeNumber,
+    )
+    val partySource = party?.media?.takeIf { it.key == contentKey }?.source
+    val isHost = party?.isHost == true
+    val isPartyGuestAutoFollow = !isHost &&
+        party != null &&
+        !party.media.isLiveTv &&
+        party.media.key == contentKey &&
+        !launch.manualSelection
+
     val streamsUiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
     val expectedStreamsRequestToken = StreamsRepository.requestToken(
         type = launch.type,
@@ -413,18 +432,106 @@ internal fun StreamDestination(
         episode = launch.episodeNumber,
         manualSelection = launch.manualSelection,
     )
-    val showLoadingScreen = autoPlayNavigationStarted || resolvingDebridStream || resolvingYouTubeStream || preparingServerStream || streamsUiState.shouldShowAutoPlayLoading(
-        expectedRequestToken = expectedStreamsRequestToken,
-        settings = playerSettings,
-        manualSelection = launch.manualSelection,
-    )
-    val useLandscapeLoading = autoPlayNavigationStarted || streamsUiState.shouldUseLandscapeAutoPlayLoading(
+    var partyAutoPlayHandled by rememberSaveable(route.launchId, party?.id, contentKey) { mutableStateOf(false) }
+    val partyAutoFollowWaiting = isPartyGuestAutoFollow &&
+        !partyAutoPlayHandled &&
+        !reuseNavigated &&
+        (streamsUiState.requestToken != expectedStreamsRequestToken || streamsUiState.isAnyLoading)
+    val showLoadingScreen = autoPlayNavigationStarted ||
+        resolvingDebridStream ||
+        resolvingYouTubeStream ||
+        preparingServerStream ||
+        partyAutoFollowWaiting ||
+        streamsUiState.shouldShowAutoPlayLoading(
+            expectedRequestToken = expectedStreamsRequestToken,
+            settings = playerSettings,
+            manualSelection = launch.manualSelection,
+        )
+    val useLandscapeLoading = autoPlayNavigationStarted || partyAutoFollowWaiting || streamsUiState.shouldUseLandscapeAutoPlayLoading(
         expectedRequestToken = expectedStreamsRequestToken,
         settings = playerSettings,
         manualSelection = launch.manualSelection,
     )
     SideEffect { onLandscapeLoadingChanged(useLandscapeLoading) }
     var autoPlayHandled by rememberSaveable(launch.videoId, effectiveVideoId) { mutableStateOf(false) }
+
+    LaunchedEffect(
+        isPartyGuestAutoFollow,
+        partyAutoPlayHandled,
+        autoPlayHandled,
+        reuseNavigated,
+        reuseHandled,
+        streamsUiState.requestToken,
+        expectedStreamsRequestToken,
+        streamsUiState.groups,
+        streamsUiState.isAnyLoading,
+        partySource,
+    ) {
+        if (!isPartyGuestAutoFollow) return@LaunchedEffect
+        if (!reuseHandled || reuseNavigated || autoPlayHandled || partyAutoPlayHandled) return@LaunchedEffect
+        if (streamsUiState.requestToken != expectedStreamsRequestToken) return@LaunchedEffect
+
+        val allStreams = streamsUiState.groups.flatMap { it.streams }
+        val picked = selectPartyAutoPlayStream(
+            partySource = partySource,
+            streams = allStreams,
+            allowFallback = !streamsUiState.isAnyLoading,
+        )
+        if (picked == null) {
+            if (!streamsUiState.isAnyLoading) {
+                partyAutoPlayHandled = true
+            }
+            return@LaunchedEffect
+        }
+        val sourceUrl = picked.playableDirectUrl ?: return@LaunchedEffect
+        partyAutoPlayHandled = true
+        autoPlayHandled = true
+        val partyResumeMs = PartyRepository.playback.value
+            ?.takeIf { it.mediaKey == null || it.mediaKey == contentKey }
+            ?.let { PartySync.expectedPositionMs(it, PartyRepository.nowMs()) }
+            ?: launch.resumePositionMs
+            ?: 0L
+        val playerLaunch = PlayerLaunch(
+            profileId = launch.profileId,
+            title = launch.title,
+            sourceUrl = sourceUrl,
+            sourceHeaders = sanitizePlaybackHeaders(picked.behaviorHints.proxyHeaders?.request),
+            sourceResponseHeaders = sanitizePlaybackResponseHeaders(picked.behaviorHints.proxyHeaders?.response),
+            externalSubtitles = picked.externalSubtitles,
+            streamType = picked.streamType,
+            logo = launch.logo,
+            poster = launch.poster,
+            background = launch.background,
+            seasonNumber = launch.seasonNumber,
+            episodeNumber = launch.episodeNumber,
+            episodeTitle = launch.episodeTitle,
+            episodeThumbnail = launch.episodeThumbnail,
+            streamTitle = picked.streamLabel,
+            streamSubtitle = picked.streamSubtitle,
+            bingeGroup = picked.behaviorHints.bingeGroup,
+            pauseDescription = pauseDescription,
+            providerName = picked.addonName,
+            providerAddonId = picked.addonId,
+            contentType = launch.type,
+            videoId = effectiveVideoId,
+            parentMetaId = launch.parentMetaId ?: effectiveVideoId,
+            parentMetaType = launch.parentMetaType ?: launch.type,
+            initialPositionMs = partyResumeMs,
+            initialProgressFraction = null,
+            subtitleExtras = SubtitleRequestExtras.from(picked.behaviorHints, sourceUrl),
+            contentLanguage = resolveLaunchContentLanguage(),
+            sourceFilename = picked.behaviorHints.filename,
+            stream = picked,
+            sourceAutoSelected = true,
+        )
+        StreamsRepository.consumeAutoPlay()
+        StreamsRepository.cancelLoading()
+        autoPlayNavigationStarted = true
+        val launchId = PlayerLaunchStore.put(playerLaunch)
+        navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title)) {
+            popUpTo<StreamRoute> { inclusive = true }
+        }
+    }
     LaunchedEffect(
         streamsUiState.autoPlayStream,
         streamsUiState.requestToken,
@@ -784,22 +891,11 @@ internal fun StreamDestination(
         }
     }
 
-    val partyState by PartyRepository.state.collectAsStateWithLifecycle()
-    val partyStream by PartyRepository.sharedStream.collectAsStateWithLifecycle()
-    val party = partyState.party
-    val contentKey = partyMediaKey(
-        metaType = launch.parentMetaType ?: launch.type,
-        metaId = launch.parentMetaId ?: effectiveVideoId,
-        season = launch.seasonNumber,
-        episode = launch.episodeNumber,
-    )
-    val partySource = party?.media?.takeIf { it.key == contentKey }?.source
     val partySourceLabel = stringResource(Res.string.party_source)
     val streamHighlight: (StreamItem) -> String? = remember(partySource, partySourceLabel) {
         { stream -> if (partySource?.matches(stream) == true) partySourceLabel else null }
     }
     val sharedLabel = stringResource(Res.string.party_shared_by, party?.member(party.hostMemberId)?.displayName.orEmpty())
-    val isHost = party?.isHost == true
     val sharedStream = remember(partyStream, sharedLabel, isHost, contentKey) {
         partyStream
             ?.takeIf { !isHost && it.mediaKey == contentKey }

@@ -65,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -86,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.format.formatLocalTime
 import com.nuvio.app.core.ui.ResizeForKeyboard
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.isDesktop
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.party_chat_empty_message
@@ -145,7 +147,12 @@ internal fun PartyChatContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .clipToBounds()
-                .pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } },
+                .pointerInput(Unit) {
+                    detectTapGestures {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                    }
+                },
         ) {
             if (rows.isEmpty()) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -155,7 +162,14 @@ internal fun PartyChatContent(
                     )
                 }
             } else {
-                MessageList(rows = rows, members = members)
+                MessageList(
+                    rows = rows,
+                    members = members,
+                    onTapOutsideInput = {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                    },
+                )
             }
         }
         Composer()
@@ -166,6 +180,7 @@ internal fun PartyChatContent(
 private fun MessageList(
     rows: List<PartyChatRow>,
     members: List<PartyMember>,
+    onTapOutsideInput: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -188,7 +203,9 @@ private fun MessageList(
         LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) { detectTapGestures { onTapOutsideInput() } },
             contentPadding = PaddingValues(vertical = 8.dp),
         ) {
             items(rows, key = { it.message.key }) { row ->
@@ -351,15 +368,31 @@ private fun NewMessagesButton(
 private fun Composer() {
     val tokens = MaterialTheme.nuvio
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var text by remember { mutableStateOf(PartyChat.draft.value) }
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val canSend = text.isNotBlank()
+    val hideKeyboard: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+    }
+    DisposableEffect(focusManager, keyboard) {
+        PartyChat.registerKeyboardDismiss(hideKeyboard)
+        onDispose {
+            PartyChat.registerKeyboardDismiss(null)
+            PartyChat.setComposerFocused(false)
+        }
+    }
     val send = {
         if (text.isNotBlank()) {
             PartyChat.send(text)
             text = ""
             PartyChat.draft.value = ""
             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            if (!isDesktop) {
+                hideKeyboard()
+            }
         }
     }
     Row(
@@ -379,7 +412,9 @@ private fun Composer() {
                     PartyChat.draft.value = text
                 }
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { PartyChat.setComposerFocused(it.isFocused) },
             textStyle = MaterialTheme.typography.bodyMedium.copy(
                 color = tokens.colors.textPrimary,
                 textDirection = TextDirection.Content,

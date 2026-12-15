@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtonStyle
 import com.nuvio.app.core.ui.NuvioScreen
@@ -123,6 +124,13 @@ private fun PartyHome(
         mutableStateOf(initialCode.takeIf { isValidPartyCode(it) && normalizePartyCode(it) != party?.code }.orEmpty())
     }
     var joining by remember { mutableStateOf(party == null || pendingCode.isNotEmpty()) }
+    LaunchedEffect(initialCode) {
+        val normalized = normalizePartyCode(initialCode)
+        if (isValidPartyCode(normalized) && normalized != party?.code) {
+            pendingCode = normalized
+            joining = true
+        }
+    }
     val mode = when {
         joined != null -> PartyScreenMode.Joined
         party != null && !joining -> PartyScreenMode.Party
@@ -264,21 +272,35 @@ private fun JoinContent(
     val tokens = MaterialTheme.nuvio
     val state by PartyRepository.state.collectAsStateWithLifecycle()
     val available by PartyRepository.available.collectAsStateWithLifecycle()
+    val accountState by BestCineAccountRepository.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
     val shake = remember { Animatable(0f) }
-    val prefilled = remember { isValidPartyCode(initialCode) }
+    val initialNormalized = normalizePartyCode(initialCode).take(PARTY_CODE_LENGTH)
+    val hasValidInitialCode = isValidPartyCode(initialNormalized)
     var code by remember {
-        mutableStateOf(if (prefilled) "" else normalizePartyCode(initialCode).take(PARTY_CODE_LENGTH))
+        mutableStateOf(initialNormalized)
     }
+    var autoLookedUpCode by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<PartyError?>(null) }
     var preview by remember { mutableStateOf<PartyPreview?>(null) }
     var previewing by remember { mutableStateOf(false) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(Unit) {
+        PartyRepository.refreshStatus()
+    }
+    LaunchedEffect(initialNormalized) {
+        if (hasValidInitialCode && code != initialNormalized) {
+            code = initialNormalized
+            error = null
+            preview = null
+            autoLookedUpCode = ""
+        }
+    }
     val blockedError = when {
+        !accountState.isConnected -> PartyError.SignInRequired
         !available -> PartyError.Unavailable
-        !PartyRepository.canUse -> PartyError.SignInRequired
         else -> null
     }
     val shownError = blockedError ?: error
@@ -322,25 +344,33 @@ private fun JoinContent(
             previewing = false
             val failure = partyErrorOf(result.error)
             when {
-                failure == null && result.media != null -> {
+                result.media != null -> {
                     preview = result
-                    if (result.isFull) error = PartyError.Full
+                    when {
+                        failure != null -> reject(failure)
+                        !result.canJoin -> reject(
+                            if (result.restrictedGroup != null) {
+                                PartyError.ApoiadorChannelRequired
+                            } else {
+                                PartyError.ApoiadorQualityRequired
+                            },
+                        )
+                        result.isFull -> error = PartyError.Full
+                    }
                 }
                 failure != null && failure != PartyError.Network -> reject(failure)
             }
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(initialNormalized, blockedError) {
         if (blockedError != null) return@LaunchedEffect
-        if (prefilled) {
-            val target = normalizePartyCode(initialCode).take(PARTY_CODE_LENGTH)
-            delay(250)
-            target.indices.forEach { index ->
-                delay(60)
-                code = target.take(index + 1)
+        if (hasValidInitialCode) {
+            if (autoLookedUpCode != initialNormalized) {
+                autoLookedUpCode = initialNormalized
+                code = initialNormalized
+                lookUp(initialNormalized)
             }
-            lookUp(target)
         } else {
             delay(650)
             runCatching { focusRequester.requestFocus() }
@@ -431,7 +461,15 @@ private fun JoinContent(
             onClick = ::submit,
             style = DialogButtonStyle.Primary,
             enabled = isValidPartyCode(code) && blockedError == null &&
-                error !in setOf(PartyError.NotFound, PartyError.Removed, PartyError.RateLimited),
+                error !in setOf(
+                    PartyError.NotFound,
+                    PartyError.Removed,
+                    PartyError.RateLimited,
+                    PartyError.Full,
+                    PartyError.Ended,
+                    PartyError.ApoiadorQualityRequired,
+                    PartyError.ApoiadorChannelRequired,
+                ),
             loading = state.busy || previewing,
             modifier = Modifier
                 .fillMaxWidth()

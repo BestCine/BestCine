@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
@@ -114,6 +116,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.bestcine.BestCineBranding
 import com.nuvio.app.bestcine.cast.BestCineCastController
 import com.nuvio.app.bestcine.cast.BestCineCastDialog
@@ -122,12 +125,27 @@ import com.nuvio.app.bestcine.cast.BestCineCastPlayerLockOverlay
 import com.nuvio.app.isDesktop
 import com.nuvio.app.core.ui.LocalNuvioBottomNavigationOverlayPadding
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.PlatformBackHandler
 import com.nuvio.app.core.ui.isFullscreenActionActive
 import com.nuvio.app.core.ui.isFullscreenActionSupported
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
 import com.nuvio.app.core.ui.toggleFullscreenAction
+import com.nuvio.app.features.party.PartyChat
+import com.nuvio.app.features.party.PartyError
+import com.nuvio.app.features.party.PartyEvent
+import com.nuvio.app.features.party.PartyInlinePanel
+import com.nuvio.app.features.party.PartyMedia
+import com.nuvio.app.features.party.PartyMemberStatus
+import com.nuvio.app.features.party.PartyPanel
+import com.nuvio.app.features.party.PartyRepository
+import com.nuvio.app.features.party.PartySource
+import com.nuvio.app.features.party.UnreadBadge
+import com.nuvio.app.features.party.message
+import com.nuvio.app.features.party.messageRes
+import com.nuvio.app.features.player.handleLiveTvPartyControlsEvent
+import com.nuvio.app.features.player.rememberLiveTvPartyControlsState
 import com.nuvio.app.features.player.GestureFeedbackIcon
 import com.nuvio.app.features.player.GestureFeedbackState
 import com.nuvio.app.features.player.HidePlayerSystemBars
@@ -138,11 +156,13 @@ import com.nuvio.app.features.player.PlatformPlayerSurface
 import com.nuvio.app.features.player.PlayerAudioLevel
 import com.nuvio.app.features.player.PlayerControlsAction
 import com.nuvio.app.features.player.PlayerControlsState
+import com.nuvio.app.features.player.PlayerDialogButton
 import com.nuvio.app.features.player.PlayerEngineController
 import com.nuvio.app.features.player.PlayerGestureOverlay
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLeftGestureBoundary
 import com.nuvio.app.features.player.PlayerNowPlayingInfo
+import com.nuvio.app.features.player.PlayerPanelHeader
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.player.PlayerResizeMode
 import com.nuvio.app.features.player.PlayerRightGestureBoundary
@@ -166,6 +186,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_player_brightness_level
 import nuvio.composeapp.generated.resources.compose_player_muted
 import nuvio.composeapp.generated.resources.compose_player_volume_level
+import org.jetbrains.compose.resources.getString
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -175,6 +196,7 @@ internal fun BestCineTvScreen(
     modifier: Modifier = Modifier,
     topChromePadding: Dp? = null,
     onPlayFullscreen: (PlayerLaunch) -> Unit,
+    onOpenPartyMedia: ((PartyMedia) -> Unit)? = null,
 ) {
     val uiState by BestCineTvRepository.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -823,6 +845,7 @@ internal fun BestCineTvScreen(
                             exitFullscreen()
                             BestCineTvRepository.closeEmbeddedPlayer()
                         },
+                        onOpenPartyMedia = onOpenPartyMedia,
                     )
                 }
 
@@ -1081,6 +1104,7 @@ private fun BestCineTvSplitPlayerLayout(
     onClosePlayer: () -> Unit,
     isCompactMobile: Boolean = false,
     bottomOverlayPadding: Dp = 0.dp,
+    onOpenPartyMedia: ((PartyMedia) -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     val currentStream = activeStreams.getOrNull(activeStreamIndex) ?: activeStreams.firstOrNull() ?: return
@@ -1112,6 +1136,156 @@ private fun BestCineTvSplitPlayerLayout(
     val isInPip = rememberIsInPictureInPicture()
     val castState by BestCineCastController.state.collectAsStateWithLifecycle()
     var showCastDialog by remember { mutableStateOf(false) }
+
+    val partyScope = rememberCoroutineScope()
+    val partyState by PartyRepository.state.collectAsStateWithLifecycle()
+    val partyAvailable by PartyRepository.available.collectAsStateWithLifecycle()
+    val partyCanCreate by PartyRepository.canCreate.collectAsStateWithLifecycle()
+    val partyAccountState by BestCineAccountRepository.state.collectAsStateWithLifecycle()
+    val pendingOpenPartyPanelToken by BestCineTvRepository.pendingOpenPartyPanelToken.collectAsStateWithLifecycle()
+    var showTvPartyPanel by remember { mutableStateOf(false) }
+    var showTvPartyChat by remember { mutableStateOf(false) }
+    var tvPartyPanelToken by remember { mutableStateOf(0L) }
+    LaunchedEffect(pendingOpenPartyPanelToken) {
+        if (pendingOpenPartyPanelToken > 0L) {
+            PartyRepository.refreshStatusAsync()
+            showTvPartyPanel = true
+            showTvPartyChat = true
+            BestCineTvRepository.consumePendingOpenPartyPanelToken(pendingOpenPartyPanelToken)
+        }
+    }
+    var tvPartyMessage by remember { mutableStateOf("") }
+    var tvPartyMessageToken by remember { mutableStateOf(0L) }
+    var tvPartyChatVisibleDesktop by remember { mutableStateOf(false) }
+    var tvCopyPartyInvite by remember { mutableStateOf<() -> Unit>({}) }
+
+    val showTvPartyFeedback: (String) -> Unit = { msg ->
+        if (isDesktop) {
+            tvPartyMessage = msg
+            tvPartyMessageToken += 1L
+        } else {
+            NuvioToastController.show(msg)
+        }
+    }
+
+    val currentTvPartyMedia = remember(activeChannel, activeStreamIndex, activeStreams) {
+        val stream = activeStreams.getOrNull(activeStreamIndex)
+        val sourceLabel = listOfNotNull(
+            stream?.name?.trim()?.takeIf { it.isNotEmpty() },
+            stream?.title?.trim()?.takeIf { it.isNotEmpty() },
+        ).distinct().joinToString(" · ").take(160).takeIf { it.isNotBlank() }
+        PartyMedia(
+            type = "tv",
+            metaId = activeChannel.id,
+            metaType = "tv",
+            videoId = activeChannel.id,
+            title = activeChannel.name,
+            description = activeChannel.epgSummary.takeIf { it.isNotBlank() }?.take(300),
+            poster = activeChannel.logoUrl,
+            background = activeChannel.backgroundUrl,
+            logo = activeChannel.logoUrl,
+            tvGroup = activeChannel.group.takeIf { it.isNotBlank() },
+            source = PartySource(
+                addonId = "bestcine",
+                name = sourceLabel,
+            ),
+        )
+    }
+
+    val startTvParty: (Boolean) -> Unit = { isPublic ->
+        partyScope.launch {
+            val error = PartyRepository.create(currentTvPartyMedia, isPublic = isPublic)
+            if (error != null) {
+                showTvPartyFeedback(getString(error.messageRes))
+            }
+        }
+    }
+
+    val openTvPartyUi: () -> Unit = {
+        PartyRepository.refreshStatusAsync()
+        val next = !showTvPartyPanel
+        if (next && PartyChat.unread.value > 0) showTvPartyChat = true
+        showTvPartyPanel = next
+    }
+
+    val switchTvPartyToCurrentChannel: () -> Unit = {
+        PartyRepository.publishMedia(currentTvPartyMedia, positionMs = 0L)
+    }
+
+    val watchWithTvPartyChannel: () -> Unit = {
+        val media = PartyRepository.state.value.party?.media
+        if (media != null && media.isLiveTv) {
+            showTvPartyPanel = false
+            partyScope.launch {
+                val result = BestCineTvRepository.openChannelForParty(
+                    channelId = media.metaId,
+                    channelName = media.title,
+                    preferredGroup = media.tvGroup,
+                )
+                when (result) {
+                    is BestCineTvResolveResult.Cooldown -> showTvPartyFeedback(result.message)
+                    is BestCineTvResolveResult.Error -> showTvPartyFeedback(result.message)
+                    is BestCineTvResolveResult.Ready -> Unit
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        PartyRepository.refreshStatusAsync()
+    }
+
+    LaunchedEffect(currentTvPartyMedia.key) {
+        val party = PartyRepository.state.value.party ?: return@LaunchedEffect
+        if (party.isHost && party.media.key != currentTvPartyMedia.key) {
+            PartyRepository.publishMedia(currentTvPartyMedia, positionMs = 0L)
+        }
+    }
+
+    LaunchedEffect(partyState.party?.id, currentTvPartyMedia.key, snapshot.isPlaying, snapshot.isLoading, playerError) {
+        val party = partyState.party ?: return@LaunchedEffect
+        val status = when {
+            playerError != null -> PartyMemberStatus.Browsing
+            snapshot.isLoading -> PartyMemberStatus.Buffering
+            snapshot.isPlaying -> PartyMemberStatus.Ready
+            else -> PartyMemberStatus.Loading
+        }
+        PartyRepository.setLocalStatus(status, currentTvPartyMedia.key)
+    }
+
+    val latestSelectedTab by rememberUpdatedState(isSelectedTab)
+    val latestCurrentTvPartyMedia by rememberUpdatedState(currentTvPartyMedia)
+    val latestOnOpenPartyMedia by rememberUpdatedState(onOpenPartyMedia)
+    LaunchedEffect(Unit) {
+        PartyRepository.events.collect { event ->
+            if (isDesktop && latestSelectedTab) showTvPartyFeedback(event.message())
+            if (latestSelectedTab && event is PartyEvent.MediaChanged) {
+                if (event.media.isLiveTv) {
+                    if (event.media.key != latestCurrentTvPartyMedia.key) {
+                        partyScope.launch {
+                            BestCineTvRepository.openChannelForParty(
+                                channelId = event.media.metaId,
+                                channelName = event.media.title,
+                                preferredGroup = event.media.tvGroup,
+                            )
+                        }
+                    }
+                } else {
+                    latestOnOpenPartyMedia?.invoke(event.media)
+                }
+            }
+        }
+    }
+
+    val tvPartyControlsState = rememberLiveTvPartyControlsState(
+        channelMedia = currentTvPartyMedia,
+        panelToken = tvPartyPanelToken,
+        message = tvPartyMessage,
+        messageToken = tvPartyMessageToken,
+        chatVisible = tvPartyChatVisibleDesktop,
+        onShowMessage = showTvPartyFeedback,
+        onCopyInviteChanged = { tvCopyPartyInvite = it },
+    )
 
     fun nextUntriedSourceIndex(excluding: Set<Int>): Int? {
         if (activeStreams.size <= 1) return null
@@ -1326,6 +1500,7 @@ private fun BestCineTvSplitPlayerLayout(
         castLabel = "Transmitir para TV",
         showSubmitIntro = false,
         showVideoSettings = false,
+        party = tvPartyControlsState,
     )
 
     val rowSpacing by animateDpAsState(
@@ -1339,6 +1514,23 @@ private fun BestCineTvSplitPlayerLayout(
     ) {
         val workspaceWidth = maxWidth
         val workspaceHeight = maxHeight
+        val dockTvPartyPanel = isFullscreen && !isInPip && workspaceWidth > workspaceHeight
+        val tvPartyPanelWidth = if (dockTvPartyPanel) {
+            (workspaceWidth * 0.38f).coerceIn(280.dp, 360.dp).coerceAtMost(workspaceWidth * 0.45f)
+        } else {
+            380.dp
+        }
+        val animatedTvPartyInset by animateDpAsState(
+            targetValue = if (isFullscreen && showTvPartyPanel && dockTvPartyPanel) tvPartyPanelWidth else 0.dp,
+            animationSpec = tween(if (showTvPartyPanel) 250 else 200),
+            label = "tvPartyInset",
+        )
+        val tvStartBlockedError = when {
+            !partyAvailable -> PartyError.Unavailable
+            !partyAccountState.isConnected -> PartyError.SignInRequired
+            !partyCanCreate -> PartyError.ApoiadorRequired
+            else -> null
+        }
         val framePaddingTarget = if (isDesktop) 8.dp else 4.dp
         val desiredPreviewHeight = (workspaceHeight * 0.57f).coerceIn(220.dp, 540.dp)
         val idealRightPaneWidth = ((desiredPreviewHeight - framePaddingTarget * 2).coerceAtLeast(180.dp) * 16f / 9f) +
@@ -1353,9 +1545,10 @@ private fun BestCineTvSplitPlayerLayout(
         ) {
             // ============================================================
             // LISTA VERTICAL DOS CANAIS DO GRUPO (ZAPPING COM 1 CLIQUE)
+            // Recolhe suavemente quando o painel lateral de Watch Party está aberto fora da tela cheia
             // ============================================================
             AnimatedVisibility(
-                visible = !isFullscreen && !isCompactMobile,
+                visible = !isFullscreen && !isCompactMobile && !showTvPartyPanel,
                 enter = fadeIn(tween(200)) + expandHorizontally(tween(220, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(140)) + shrinkHorizontally(tween(220, easing = FastOutSlowInEasing)),
             ) {
@@ -1501,10 +1694,17 @@ private fun BestCineTvSplitPlayerLayout(
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
+            val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+            val isPortraitChatKeyboardOpen =
+                isCompactMobile && !isFullscreen && showTvPartyPanel && showTvPartyChat && imeBottomPx > 0
             val (previewWidth, previewHeight) = if (isCompactMobile) {
-                val aspectTarget = (maxWidth * 9f / 16f).coerceIn(180.dp, 230.dp)
-                val maxAllowedForEpg = ((maxHeight - bottomOverlayPadding) * 0.38f).coerceAtLeast(168.dp)
-                maxWidth to minOf(aspectTarget, maxAllowedForEpg)
+                if (isPortraitChatKeyboardOpen) {
+                    maxWidth to 132.dp
+                } else {
+                    val aspectTarget = (maxWidth * 9f / 16f).coerceIn(180.dp, 230.dp)
+                    val maxAllowedForEpg = ((maxHeight - bottomOverlayPadding) * 0.38f).coerceAtLeast(168.dp)
+                    maxWidth to minOf(aspectTarget, maxAllowedForEpg)
+                }
             } else {
                 val maxAllowedHeight = (maxHeight * 0.57f).coerceIn(220.dp, 540.dp)
                 val maxInnerWidth = (maxWidth - framePaddingTarget * 2).coerceAtLeast(160.dp)
@@ -1572,9 +1772,11 @@ private fun BestCineTvSplitPlayerLayout(
                         .width(animatedPlayerWidth)
                         .height(animatedPlayerHeight),
                 ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .padding(end = animatedTvPartyInset)
                             .padding(animatedFramePadding)
                             .then(
                                 if (!isFullscreen && !isDesktop) {
@@ -1611,7 +1813,7 @@ private fun BestCineTvSplitPlayerLayout(
                                     streamType = currentStream.streamType?.takeIf { it.isNotBlank() } ?: "live",
                                     modifier = Modifier.fillMaxSize(),
                                     playWhenReady = true,
-                                    resizeMode = effectiveResizeMode,
+                                    resizeMode = if (animatedTvPartyInset > 0.dp) PlayerResizeMode.Fit else effectiveResizeMode,
                                     playerControlsState = playerControlsState,
                                 onPlayerControlsEvent = { type, value ->
                                     when (type) {
@@ -1640,17 +1842,39 @@ private fun BestCineTvSplitPlayerLayout(
                                             controlsActivityTick += 1
                                             true
                                         }
-                                        else -> false
+                                        else -> handleLiveTvPartyControlsEvent(
+                                            type = type,
+                                            value = value,
+                                            onTogglePanel = openTvPartyUi,
+                                            onStart = { startTvParty(false) },
+                                            onCopyInvite = { tvCopyPartyInvite() },
+                                            onWatchWithParty = watchWithTvPartyChannel,
+                                            onSwitchParty = switchTvPartyToCurrentChannel,
+                                            onLeave = {
+                                                showTvPartyPanel = false
+                                                PartyRepository.leave()
+                                            },
+                                            onEnd = {
+                                                showTvPartyPanel = false
+                                                PartyRepository.end()
+                                            },
+                                            onChatVisibleChange = { tvPartyChatVisibleDesktop = it },
+                                        )
                                     }
                                 },
                                 onPlayerControlsAction = { action ->
                                     when (action) {
                                         PlayerControlsAction.ToggleChrome -> {
-                                            playerControlsVisible = !playerControlsVisible
-                                            if (playerControlsVisible) {
-                                                controlsActivityTick += 1
+                                            if (PartyChat.isComposerFocused) {
+                                                PartyChat.dismissKeyboard()
+                                                true
+                                            } else {
+                                                playerControlsVisible = !playerControlsVisible
+                                                if (playerControlsVisible) {
+                                                    controlsActivityTick += 1
+                                                }
+                                                true
                                             }
-                                            true
                                         }
                                         PlayerControlsAction.Back -> {
                                             if (isFullscreen) {
@@ -1662,13 +1886,17 @@ private fun BestCineTvSplitPlayerLayout(
                                         }
                                         PlayerControlsAction.TogglePlayback,
                                         PlayerControlsAction.KeyboardTogglePlayback -> {
-                                            val c = controller
-                                            if (c != null) {
-                                                if (snapshot.isPlaying) c.pause() else c.play()
+                                            if (action == PlayerControlsAction.KeyboardTogglePlayback && PartyChat.isComposerFocused) {
+                                                false
+                                            } else {
+                                                val c = controller
+                                                if (c != null) {
+                                                    if (snapshot.isPlaying) c.pause() else c.play()
+                                                }
+                                                playerControlsVisible = true
+                                                controlsActivityTick += 1
+                                                true
                                             }
-                                            playerControlsVisible = true
-                                            controlsActivityTick += 1
-                                            true
                                         }
                                         PlayerControlsAction.ResizeMode -> {
                                             resizeMode = when (resizeMode) {
@@ -1840,15 +2068,21 @@ private fun BestCineTvSplitPlayerLayout(
                                 isMuted = isMuted,
                                 isFavorite = activeChannel.id in favoriteChannelIds,
                                 isCasting = castState.isCasting,
+                                partyAvailable = partyAvailable,
+                                partyActive = partyState.party != null,
                                 controlsVisible = playerControlsVisible,
                                 resizeModeLabel = resizeModeLabel,
                                 activeStreams = activeStreams,
                                 activeStreamIndex = activeStreamIndex,
                                 openingChannelId = openingChannelId,
                                 onToggleControls = {
-                                    playerControlsVisible = !playerControlsVisible
-                                    if (playerControlsVisible) {
-                                        controlsActivityTick += 1
+                                    if (PartyChat.isComposerFocused) {
+                                        PartyChat.dismissKeyboard()
+                                    } else {
+                                        playerControlsVisible = !playerControlsVisible
+                                        if (playerControlsVisible) {
+                                            controlsActivityTick += 1
+                                        }
                                     }
                                 },
                                 onUserActivity = {
@@ -1907,6 +2141,11 @@ private fun BestCineTvSplitPlayerLayout(
                                     showCastDialog = true
                                     playerControlsVisible = true
                                     controlsActivityTick += 1
+                                },
+                                onPartyClick = if (partyAvailable) {
+                                    { openTvPartyUi() }
+                                } else {
+                                    null
                                 },
                                 onExitFullscreen = onExitFullscreen,
                             )
@@ -1993,6 +2232,39 @@ private fun BestCineTvSplitPlayerLayout(
                         )
                     }
                     }
+                    if (isFullscreen) {
+                        PartyPanel(
+                            visible = showTvPartyPanel && !isInPip,
+                            width = tvPartyPanelWidth,
+                            modal = !dockTvPartyPanel,
+                            state = partyState,
+                            showChat = showTvPartyChat,
+                            onShowChatChange = { showTvPartyChat = it },
+                            playerMedia = currentTvPartyMedia,
+                            isSupported = partyAvailable,
+                            canStart = tvStartBlockedError == null,
+                            startBlockedError = tvStartBlockedError,
+                            onStart = startTvParty,
+                            onSwitchParty = switchTvPartyToCurrentChannel,
+                            onWatchWithParty = watchWithTvPartyChannel,
+                            onLeave = {
+                                showTvPartyPanel = false
+                                PartyRepository.leave()
+                            },
+                            onEnd = {
+                                showTvPartyPanel = false
+                                PartyRepository.end()
+                            },
+                            onRemove = { member -> PartyRepository.removeMember(member.id) },
+                            onHostOnlyChange = { enabled -> PartyRepository.setHostOnly(enabled) },
+                            canShareStream = false,
+                            onSharingChange = { PartyRepository.setSharing(false) },
+                            behindMs = null,
+                            onCatchUp = {},
+                            onDismiss = { showTvPartyPanel = false },
+                        )
+                    }
+                    }
                 }
 
                 AnimatedVisibility(
@@ -2007,7 +2279,12 @@ private fun BestCineTvSplitPlayerLayout(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Barra compacta de controles + fontes
+                        // Barra compacta de controles + fontes (recolhe enquanto o teclado do chat está aberto no celular em pé)
+                        AnimatedVisibility(
+                            visible = !isPortraitChatKeyboardOpen,
+                            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+                        ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFF0D1422),
@@ -2091,25 +2368,25 @@ private fun BestCineTvSplitPlayerLayout(
                                                     val c = controller ?: return@IconButton
                                                     if (snapshot.isPlaying) c.pause() else c.play()
                                                 },
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                                     contentDescription = if (snapshot.isPlaying) "Pausar" else "Reproduzir",
                                                     tint = BestCineBranding.PrimaryBlueBright,
-                                                    modifier = Modifier.size(19.dp),
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
                                             IconButton(
                                                 onClick = onNextChannel,
                                                 enabled = openingChannelId == null,
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.SkipNext,
                                                     contentDescription = "Próximo canal",
                                                     tint = tokens.colors.textPrimary,
-                                                    modifier = Modifier.size(19.dp),
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
                                             IconButton(
@@ -2117,68 +2394,81 @@ private fun BestCineTvSplitPlayerLayout(
                                                     isMuted = !isMuted
                                                     controller?.setMuted(isMuted)
                                                 },
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                                                     contentDescription = if (isMuted) "Ativar som" else "Silenciar",
                                                     tint = tokens.colors.textPrimary,
-                                                    modifier = Modifier.size(18.dp),
+                                                    modifier = Modifier.size(17.dp),
                                                 )
                                             }
                                         }
 
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(1.dp),
                                         ) {
                                             val activeIsFavorite = activeChannel.id in favoriteChannelIds
                                             IconButton(
                                                 onClick = { onToggleFavoriteChannel(activeChannel.id) },
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = if (activeIsFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                                     contentDescription = if (activeIsFavorite) "Remover favorito" else "Favoritar canal",
                                                     tint = if (activeIsFavorite) Color(0xFFFFCA28) else tokens.colors.textPrimary,
-                                                    modifier = Modifier.size(18.dp),
+                                                    modifier = Modifier.size(17.dp),
                                                 )
+                                            }
+                                            if (partyAvailable) {
+                                                IconButton(
+                                                    onClick = openTvPartyUi,
+                                                    modifier = Modifier.size(29.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Groups,
+                                                        contentDescription = "Sessão em grupo",
+                                                        tint = if (partyState.party != null) BestCineBranding.PrimaryBlueBright else tokens.colors.textPrimary,
+                                                        modifier = Modifier.size(17.dp),
+                                                    )
+                                                }
                                             }
                                             IconButton(
                                                 onClick = { showCastDialog = true },
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = if (castState.isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
                                                     contentDescription = "Transmitir para TV",
                                                     tint = if (castState.isCasting) BestCineBranding.PrimaryBlueBright else tokens.colors.textPrimary,
-                                                    modifier = Modifier.size(18.dp),
+                                                    modifier = Modifier.size(17.dp),
                                                 )
                                             }
                                             IconButton(
                                                 onClick = { togglePlayerPictureInPicture() },
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.PictureInPictureAlt,
                                                     contentDescription = "Picture-in-Picture",
                                                     tint = if (isInPip) BestCineBranding.PrimaryBlueBright else tokens.colors.textPrimary,
-                                                    modifier = Modifier.size(18.dp),
+                                                    modifier = Modifier.size(17.dp),
                                                 )
                                             }
                                             Spacer(modifier = Modifier.width(2.dp))
                                             Button(
                                                 onClick = onEnterFullscreen,
                                                 shape = RoundedCornerShape(8.dp),
-                                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(32.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(30.dp),
                                                 colors = ButtonDefaults.buttonColors(
                                                     containerColor = BestCineBranding.PrimaryBlue,
                                                     contentColor = Color.White,
                                                 ),
                                             ) {
-                                                Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(3.dp))
                                                 Text(
                                                     text = "Tela cheia",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -2296,6 +2586,20 @@ private fun BestCineTvSplitPlayerLayout(
                                             )
                                         }
 
+                                        if (partyAvailable) {
+                                            IconButton(
+                                                onClick = openTvPartyUi,
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Groups,
+                                                    contentDescription = "Sessão em grupo",
+                                                    tint = if (partyState.party != null) BestCineBranding.PrimaryBlueBright else tokens.colors.textPrimary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+
                                         IconButton(
                                             onClick = { showCastDialog = true },
                                             modifier = Modifier.size(34.dp),
@@ -2401,26 +2705,150 @@ private fun BestCineTvSplitPlayerLayout(
                                 }
                             }
                         }
+                        }
 
                         // ============================================================
-                        // PAINEL COMPLETO DE PROGRAMAÇÃO (EPG) ABAIXO DO PLAYER
+                        // PAINEL ABAIXO DO PLAYER: NO CELULAR EM PÉ, EXIBE SESSÃO EM GRUPO / CHAT
+                        // ESTILO YOUTUBE/TWITCH (VÍDEO NO TOPO + CHAT EMBAIXO ACIMA DA BARRA INFERIOR)
                         // ============================================================
-                        BestCineTvEpgPanel(
-                            channel = activeChannel,
-                            epgDetails = activeEpgDetails,
-                            epgBrtMinute = epgBrtMinute,
-                            isLoading = isLoadingEpg,
-                            bottomExtraPadding = 16.dp,
+                        if (isCompactMobile && showTvPartyPanel && partyAvailable) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = tokens.colors.surfaceElevated,
+                                border = BorderStroke(1.dp, Color(0xFF22314A).copy(alpha = 0.85f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(bottom = if (isPortraitChatKeyboardOpen) 0.dp else bottomOverlayPadding),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(
+                                            horizontal = 14.dp,
+                                            vertical = if (isPortraitChatKeyboardOpen) 6.dp else 12.dp,
+                                        ),
+                                ) {
+                                    AnimatedVisibility(
+                                        visible = !isPortraitChatKeyboardOpen,
+                                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                                        exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+                                    ) {
+                                        Column {
+                                            PlayerPanelHeader(title = "Sessão em grupo") {
+                                                PlayerDialogButton(
+                                                    label = "Fechar",
+                                                    onClick = { showTvPartyPanel = false },
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                        }
+                                    }
+                                    PartyInlinePanel(
+                                        state = partyState,
+                                        showChat = showTvPartyChat,
+                                        onShowChatChange = { showTvPartyChat = it },
+                                        hideTabs = isPortraitChatKeyboardOpen,
+                                        playerMedia = currentTvPartyMedia,
+                                        isSupported = partyAvailable,
+                                        canStart = tvStartBlockedError == null,
+                                        startBlockedError = tvStartBlockedError,
+                                        onStart = startTvParty,
+                                        onSwitchParty = switchTvPartyToCurrentChannel,
+                                        onWatchWithParty = watchWithTvPartyChannel,
+                                        onLeave = {
+                                            showTvPartyPanel = false
+                                            PartyRepository.leave()
+                                        },
+                                        onEnd = {
+                                            showTvPartyPanel = false
+                                            PartyRepository.end()
+                                        },
+                                        onRemove = { member -> PartyRepository.removeMember(member.id) },
+                                        onHostOnlyChange = { enabled -> PartyRepository.setHostOnly(enabled) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                    )
+                                }
+                            }
+                        } else {
+                            BestCineTvEpgPanel(
+                                channel = activeChannel,
+                                epgDetails = activeEpgDetails,
+                                epgBrtMinute = epgBrtMinute,
+                                isLoading = isLoadingEpg,
+                                bottomExtraPadding = 16.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(bottom = bottomOverlayPadding),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+            // ============================================================
+            // PAINEL LATERAL DIREITO DE ALTURA INTEIRA (WATCH PARTY / CHAT FORA DA TELA CHEIA)
+            // ============================================================
+            AnimatedVisibility(
+                visible = !isFullscreen && !isCompactMobile && showTvPartyPanel && partyAvailable,
+                enter = fadeIn(tween(200)) + expandHorizontally(tween(220, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)) + shrinkHorizontally(tween(220, easing = FastOutSlowInEasing)),
+            ) {
+                val sidePartyWidth = minOf(360.dp, (workspaceWidth * 0.34f).coerceAtLeast(310.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = tokens.colors.surfaceElevated,
+                    border = BorderStroke(1.dp, Color(0xFF22314A).copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .width(sidePartyWidth)
+                        .fillMaxHeight()
+                        .padding(bottom = bottomOverlayPadding),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                    ) {
+                        PlayerPanelHeader(title = "Sessão em grupo") {
+                            PlayerDialogButton(
+                                label = "Fechar",
+                                onClick = { showTvPartyPanel = false },
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        PartyInlinePanel(
+                            state = partyState,
+                            showChat = showTvPartyChat,
+                            onShowChatChange = { showTvPartyChat = it },
+                            playerMedia = currentTvPartyMedia,
+                            isSupported = partyAvailable,
+                            canStart = tvStartBlockedError == null,
+                            startBlockedError = tvStartBlockedError,
+                            onStart = startTvParty,
+                            onSwitchParty = switchTvPartyToCurrentChannel,
+                            onWatchWithParty = watchWithTvPartyChannel,
+                            onLeave = {
+                                showTvPartyPanel = false
+                                PartyRepository.leave()
+                            },
+                            onEnd = {
+                                showTvPartyPanel = false
+                                PartyRepository.end()
+                            },
+                            onRemove = { member -> PartyRepository.removeMember(member.id) },
+                            onHostOnlyChange = { enabled -> PartyRepository.setHostOnly(enabled) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f)
-                                .padding(bottom = bottomOverlayPadding),
+                                .weight(1f),
                         )
                     }
                 }
             }
         }
-    }
     }
 
     BestCineCastDialog(
@@ -2848,6 +3276,8 @@ private fun BestCineTvMobileFullscreenOverlay(
     isMuted: Boolean,
     isFavorite: Boolean,
     isCasting: Boolean = false,
+    partyAvailable: Boolean = false,
+    partyActive: Boolean = false,
     controlsVisible: Boolean,
     resizeModeLabel: String,
     activeStreams: List<StreamItem>,
@@ -2864,6 +3294,7 @@ private fun BestCineTvMobileFullscreenOverlay(
     onSelectSourceIndex: (Int) -> Unit,
     onTogglePip: () -> Unit,
     onCastClick: (() -> Unit)? = null,
+    onPartyClick: (() -> Unit)? = null,
     onExitFullscreen: () -> Unit,
 ) {
     val safePadding = WindowInsets.safeDrawing.asPaddingValues()
@@ -3259,6 +3690,26 @@ private fun BestCineTvMobileFullscreenOverlay(
                             color = Color.White,
                             fontWeight = FontWeight.Medium,
                         )
+                    }
+
+                    if (partyAvailable && onPartyClick != null) {
+                        IconButton(
+                            onClick = {
+                                onUserActivity()
+                                onPartyClick()
+                            },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.50f)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = "Sessão em grupo",
+                                tint = if (partyActive) BestCineBranding.PrimaryBlueBright else Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
 
                     if (onCastClick != null) {

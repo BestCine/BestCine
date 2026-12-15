@@ -67,8 +67,9 @@ internal fun canonicalAddonKey(url: String): String {
 
 /**
  * Mesclagem segura para envio de addons à Conta Nuvio:
- * - Nunca inclui o manifesto/token do BestCine.
- * - Preserva integralmente addons remotos não gerenciados pelo BestCine (ex.: addons de stream do Nuvio oficial).
+ * - Nunca injeta nem envia o manifesto/token local do BestCine para a Conta Nuvio.
+ * - Preserva integralmente addons que já existiam na Conta Nuvio e não são gerenciados pelo BestCine
+ *   (ex.: addons de stream do Nuvio oficial ou um addon BestCine instalado manualmente pelo usuário lá).
  * - Aplica adições, toggles e remoções apenas de addons de catálogo gerenciados no BestCine.
  */
 internal fun mergeRemoteAndLocalForSafePush(
@@ -92,7 +93,17 @@ internal fun mergeRemoteAndLocalForSafePush(
 
     for (row in remoteRows) {
         val trimmedUrl = row.url.trim()
-        if (trimmedUrl.isEmpty() || isBestCineUrl(trimmedUrl)) continue
+        if (trimmedUrl.isEmpty()) continue
+        if (isBestCineUrl(trimmedUrl)) {
+            // Preserva intacto se o próprio usuário já tinha instalado manualmente no Nuvio oficial.
+            result += AddonPushItem(
+                url = trimmedUrl,
+                name = row.name.orEmpty(),
+                enabled = row.enabled,
+                sortOrder = result.size,
+            )
+            continue
+        }
         val key = canonicalAddonKey(trimmedUrl)
         if (key in removedCanonicalKeys) continue
 

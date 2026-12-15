@@ -1,8 +1,7 @@
 package com.nuvio.app.features.party
 
 import co.touchlab.kermit.Logger
-import com.nuvio.app.core.auth.AuthRepository
-import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CancellationException
@@ -61,9 +60,8 @@ object PartyCompanion {
 
     init {
         scope.launch {
-            AuthRepository.state.collect { auth ->
-                val signedIn = auth is AuthState.Authenticated && !auth.isAnonymous
-                if (!signedIn) end(null)
+            BestCineAccountRepository.state.collect { account ->
+                if (!account.isConnected) end(null)
             }
         }
     }

@@ -80,9 +80,14 @@ internal fun parseAppDeepLink(url: String): AppDeepLink? {
     val host = parsedUrl.host.lowercase()
     val pathSegments = parsedUrl.pathSegments.map(String::trim).filter(String::isNotBlank)
     if (scheme == "https") {
-        return if (host == "nuvio.tv" && pathSegments.firstOrNull() == "party") partyDeepLink(pathSegments.getOrNull(1)) else null
+        val isPartyHost = host == "bestcine.github.io" || host == "nuvio.tv"
+        if (isPartyHost && pathSegments.firstOrNull() == "party") {
+            val code = firstParameter(parsedUrl, "code", "c") ?: pathSegments.getOrNull(1)
+            return partyDeepLink(code)
+        }
+        return null
     }
-    if (scheme != "nuvio") return null
+    if (scheme != "nuvio" && scheme != "bestcine") return null
 
     return when (host) {
         "meta" -> {

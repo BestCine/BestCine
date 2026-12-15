@@ -117,6 +117,9 @@ private const val SettingsSearchRevealHapticDelayMillis = 90L
 
 @Composable
 private fun watchPartyRow(onClick: () -> Unit): (() -> Unit)? {
+    LaunchedEffect(Unit) {
+        PartyRepository.refreshStatusAsync()
+    }
     val available by PartyRepository.available.collectAsStateWithLifecycle()
     return onClick.takeIf { available }
 }

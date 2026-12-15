@@ -77,6 +77,8 @@ import com.nuvio.app.core.ui.NuvioContinueWatchingActionSheet
 import com.nuvio.app.core.ui.NuvioFloatingPrompt
 import com.nuvio.app.core.ui.NuvioPosterZoomActionOverlay
 import com.nuvio.app.core.ui.NuvioStatusModal
+import com.nuvio.app.bestcine.tv.BestCineTvRepository
+import com.nuvio.app.bestcine.tv.BestCineTvResolveResult
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioToastHost
 import com.nuvio.app.core.ui.PosterZoomAnchor
@@ -448,6 +450,7 @@ internal fun MainAppContent(
         when (tab) {
             AppScreenTab.Home -> homeScrollToTopRequests.tryEmit(Unit)
             AppScreenTab.Tv -> Unit
+            AppScreenTab.Party -> PartyRepository.refreshPublicPartiesAsync()
             AppScreenTab.Search -> {
                 searchFocusRequestCount++
                 searchScrollToTopRequests.tryEmit(Unit)
@@ -1082,6 +1085,33 @@ internal fun MainAppContent(
         }
 
         fun openPartyMedia(media: PartyMedia) {
+            if (media.isLiveTv) {
+                coroutineScope.launch {
+                    when (
+                        val result = BestCineTvRepository.openChannelForParty(
+                            channelId = media.metaId,
+                            channelName = media.title,
+                            preferredGroup = media.tvGroup,
+                        )
+                    ) {
+                        is BestCineTvResolveResult.Ready -> {
+                            if (result.streams.isNotEmpty()) {
+                                BestCineTvRepository.setFullscreen(false)
+                                BestCineTvRepository.requestOpenPartyPanelInTv()
+                                while (navController.currentRoute !is TabsRoute) {
+                                    if (!navController.popBackStack()) break
+                                }
+                                activateTab(AppScreenTab.Tv)
+                            } else {
+                                NuvioToastController.show("Nenhuma fonte ao vivo disponível para ${result.channel.name}.")
+                            }
+                        }
+                        is BestCineTvResolveResult.Cooldown -> NuvioToastController.show(result.message)
+                        is BestCineTvResolveResult.Error -> NuvioToastController.show(result.message)
+                    }
+                }
+                return
+            }
             if (navController.currentRoute is PlayerRoute) navController.popBackStack()
             val resumePositionMs = PartyRepository.playback.value
                 ?.takeIf { it.mediaKey == null || it.mediaKey == media.key }
@@ -1102,7 +1132,7 @@ internal fun MainAppContent(
                 pauseDescription = null,
                 resumePositionMs = resumePositionMs,
                 resumeProgressFraction = null,
-                manualSelection = true,
+                manualSelection = false,
                 startFromBeginning = resumePositionMs == null,
             )
         }
@@ -1590,6 +1620,7 @@ internal fun MainAppContent(
                                     val launchId = PlayerLaunchStore.put(playerLaunch)
                                     navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title))
                                 },
+                                onOpenPartyMedia = ::openPartyMedia,
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
                                 onSwitchProfile = onSwitchProfile,

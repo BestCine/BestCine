@@ -918,6 +918,19 @@ object BestCineTvRepository {
         }
     }
 
+    private val _pendingOpenPartyPanelToken = MutableStateFlow(0L)
+    val pendingOpenPartyPanelToken: StateFlow<Long> = _pendingOpenPartyPanelToken.asStateFlow()
+
+    fun requestOpenPartyPanelInTv() {
+        _pendingOpenPartyPanelToken.value += 1L
+    }
+
+    fun consumePendingOpenPartyPanelToken(token: Long) {
+        if (_pendingOpenPartyPanelToken.value == token) {
+            _pendingOpenPartyPanelToken.value = 0L
+        }
+    }
+
     fun closeEmbeddedPlayer() {
         _uiState.update {
             it.copy(
@@ -1253,6 +1266,52 @@ object BestCineTvRepository {
                 BestCineTvResolveResult.Error(msg)
             },
         )
+    }
+
+    fun resolveChannelGroup(channelId: String?, channelName: String?): String? {
+        val cleanId = channelId?.trim().orEmpty()
+        val cleanName = channelName?.trim().orEmpty()
+        val snapshot = _uiState.value
+        val active = snapshot.activeChannel
+        if (active != null && ((cleanId.isNotEmpty() && active.id == cleanId) || (cleanName.isNotEmpty() && active.name.equals(cleanName, ignoreCase = true)))) {
+            return active.group.takeIf { it.isNotBlank() }
+        }
+        val byId = if (cleanId.isNotEmpty()) snapshot.channels.firstOrNull { it.id == cleanId } else null
+        if (byId != null) return byId.group.takeIf { it.isNotBlank() }
+        val byName = if (cleanName.isNotEmpty()) snapshot.channels.firstOrNull { it.name.equals(cleanName, ignoreCase = true) } else null
+        return byName?.group?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun openChannelForParty(
+        channelId: String,
+        channelName: String,
+        preferredGroup: String? = null,
+    ): BestCineTvResolveResult {
+        if (_uiState.value.channels.isEmpty()) {
+            ensureCatalogLoaded(forceRefresh = false)
+        }
+        val channels = _uiState.value.channels
+        val cleanId = channelId.trim()
+        val cleanName = channelName.trim()
+        val cleanGroup = preferredGroup?.trim().orEmpty()
+
+        val found = channels.firstOrNull { cleanId.isNotEmpty() && it.id == cleanId }
+            ?: channels.firstOrNull {
+                cleanName.isNotEmpty() &&
+                    it.name.equals(cleanName, ignoreCase = true) &&
+                    (cleanGroup.isEmpty() || it.group.equals(cleanGroup, ignoreCase = true))
+            }
+            ?: channels.firstOrNull {
+                cleanName.isNotEmpty() && it.name.equals(cleanName, ignoreCase = true)
+            }
+            ?: return BestCineTvResolveResult.Error(
+                if (cleanGroup.isNotEmpty()) {
+                    "O canal \"$cleanName\" ($cleanGroup) não está disponível no seu plano atual."
+                } else {
+                    "O canal \"$cleanName\" não está disponível na sua lista de TV."
+                },
+            )
+        return openChannelEmbedded(found)
     }
 
     fun buildPlayerLaunch(

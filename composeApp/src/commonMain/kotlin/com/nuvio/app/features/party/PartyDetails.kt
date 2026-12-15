@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +87,8 @@ import nuvio.composeapp.generated.resources.party_invite_copied
 import nuvio.composeapp.generated.resources.party_invite_message
 import nuvio.composeapp.generated.resources.party_leave
 import nuvio.composeapp.generated.resources.party_open_seat
+import nuvio.composeapp.generated.resources.party_public_toggle_description
+import nuvio.composeapp.generated.resources.party_public_toggle_title
 import nuvio.composeapp.generated.resources.party_reconnecting
 import nuvio.composeapp.generated.resources.party_remove_message
 import nuvio.composeapp.generated.resources.party_remove_title
@@ -133,19 +138,18 @@ internal fun PartyOverview(
             onInvite = copyInvite,
             selfBehindMs = selfBehindMs,
         )
-    }
-
-    memberToRemove?.let { member ->
-        ConfirmDialog(
-            title = stringResource(Res.string.party_remove_title, member.displayName),
-            message = stringResource(Res.string.party_remove_message),
-            confirmLabel = stringResource(Res.string.action_remove),
-            onConfirm = {
-                memberToRemove = null
-                onRemove(member)
-            },
-            onDismiss = { memberToRemove = null },
-        )
+        memberToRemove?.let { member ->
+            InlineConfirmCard(
+                title = stringResource(Res.string.party_remove_title, member.displayName),
+                message = stringResource(Res.string.party_remove_message),
+                confirmLabel = stringResource(Res.string.action_remove),
+                onConfirm = {
+                    memberToRemove = null
+                    onRemove(member)
+                },
+                onDismiss = { memberToRemove = null },
+            )
+        }
     }
 }
 
@@ -214,17 +218,18 @@ private fun MembersSection(
     val tokens = MaterialTheme.nuvio
     val initialIds = remember { party.members.map { it.id }.toSet() }
     Column {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = stringResource(Res.string.party_seats, party.members.size, party.maxMembers),
-                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelLarge,
                 color = tokens.colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             SeatDots(filled = party.members.size, total = party.maxMembers)
         }
@@ -360,15 +365,19 @@ private fun OpenSeatRow(onInvite: () -> Unit) {
 @Composable
 private fun SeatDots(filled: Int, total: Int) {
     val tokens = MaterialTheme.nuvio
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        repeat(total) { index ->
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        repeat(total.coerceAtLeast(1)) { index ->
             val color by animateColorAsState(
                 targetValue = if (index < filled) tokens.colors.accent else tokens.colors.borderDefault,
                 animationSpec = tween(300),
             )
             Box(
                 modifier = Modifier
-                    .size(width = 14.dp, height = 4.dp)
+                    .weight(1f)
+                    .height(4.dp)
                     .clip(CircleShape)
                     .background(color),
             )
@@ -399,22 +408,24 @@ internal fun HostSettings(
     party: ActiveParty,
     onHostOnlyChange: (Boolean) -> Unit,
     onSharingChange: (Boolean) -> Unit,
+    onPublicChange: (Boolean) -> Unit = PartyRepository::setPublic,
     sharingNote: String? = null,
 ) {
     Column {
         PartySwitch(
-            title = stringResource(Res.string.party_host_only_title),
-            description = stringResource(Res.string.party_host_only_description),
-            checked = party.hostOnly,
-            onCheckedChange = onHostOnlyChange,
+            title = stringResource(Res.string.party_public_toggle_title),
+            description = stringResource(Res.string.party_public_toggle_description),
+            checked = party.isPublic,
+            onCheckedChange = onPublicChange,
         )
-        PartySwitch(
-            title = stringResource(Res.string.party_share_title),
-            description = stringResource(Res.string.party_share_description),
-            checked = party.sharing,
-            onCheckedChange = onSharingChange,
-        )
-        if (party.sharing && sharingNote != null) PartyNote(sharingNote)
+        if (!party.media.isLiveTv) {
+            PartySwitch(
+                title = stringResource(Res.string.party_host_only_title),
+                description = stringResource(Res.string.party_host_only_description),
+                checked = party.hostOnly,
+                onCheckedChange = onHostOnlyChange,
+            )
+        }
     }
 }
 
@@ -475,25 +486,81 @@ internal fun PartyActions(
             modifier = buttonModifier.fillMaxWidth(),
         )
         if (party.isHost && party.members.size > 1) {
-            DialogButton(
-                text = stringResource(Res.string.party_end),
-                onClick = { confirmEnd = true },
-                style = DialogButtonStyle.Destructive,
-                modifier = buttonModifier.fillMaxWidth(),
-            )
+            if (confirmEnd) {
+                InlineConfirmCard(
+                    title = stringResource(Res.string.party_end_title),
+                    message = stringResource(Res.string.party_end_message),
+                    confirmLabel = stringResource(Res.string.party_end),
+                    onConfirm = {
+                        confirmEnd = false
+                        onEnd()
+                    },
+                    onDismiss = { confirmEnd = false },
+                )
+            } else {
+                DialogButton(
+                    text = stringResource(Res.string.party_end),
+                    onClick = { confirmEnd = true },
+                    style = DialogButtonStyle.Destructive,
+                    modifier = buttonModifier.fillMaxWidth(),
+                )
+            }
         }
     }
-    if (confirmEnd) {
-        ConfirmDialog(
-            title = stringResource(Res.string.party_end_title),
-            message = stringResource(Res.string.party_end_message),
-            confirmLabel = stringResource(Res.string.party_end),
-            onConfirm = {
-                confirmEnd = false
-                onEnd()
-            },
-            onDismiss = { confirmEnd = false },
-        )
+}
+
+@Composable
+internal fun InlineConfirmCard(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    confirmStyle: DialogButtonStyle = DialogButtonStyle.Destructive,
+) {
+    val tokens = MaterialTheme.nuvio
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = tokens.colors.surfaceCard,
+        border = BorderStroke(1.dp, tokens.colors.borderDefault),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.colors.textPrimary,
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.colors.textSecondary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DialogButton(
+                    text = stringResource(Res.string.action_cancel),
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                DialogButton(
+                    text = confirmLabel,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onConfirm()
+                    },
+                    style = confirmStyle,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 

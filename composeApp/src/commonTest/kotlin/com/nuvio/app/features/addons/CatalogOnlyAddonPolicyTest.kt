@@ -132,6 +132,46 @@ class CatalogOnlyAddonPolicyTest {
     }
 
     @Test
+    fun `safe push preserves remote BestCine addon already installed by user in official Nuvio`() {
+        val isBestCine: (String) -> Boolean = { it.contains("bestcine.test") || it.contains("/bc_") }
+        val remoteBestCineUrl = "https://server.bestcine.test/bc_user_nuvio_official/manifest.json"
+        val remoteRows = listOf(
+            AddonRow(url = remoteBestCineUrl, name = "BestCine", enabled = true, sortOrder = 0),
+            AddonRow(url = "https://catalog-keep.example.com/manifest.json", name = "Keep", enabled = true, sortOrder = 1),
+        )
+        val localAddons = listOf(
+            ManagedAddon(
+                manifestUrl = "https://server.bestcine.test/bc_local_app_token/manifest.json",
+                manifest = manifestWith("bestcine", "BestCine", listOf("catalog", "stream"), 3, "https://server.bestcine.test/bc_local_app_token/manifest.json"),
+                enabled = true,
+            ),
+            ManagedAddon(
+                manifestUrl = "https://opensubtitles-v3.strem.io/manifest.json",
+                manifest = manifestWith("os3", "OpenSubtitles v3", listOf("subtitles"), 0, "https://opensubtitles-v3.strem.io/manifest.json"),
+                enabled = true,
+            ),
+        )
+
+        val merged = mergeRemoteAndLocalForSafePush(
+            remoteRows = remoteRows,
+            localExternalCatalogAddons = localAddons,
+            removedCanonicalKeys = setOf(canonicalAddonKey(remoteBestCineUrl)),
+            isBestCineUrl = isBestCine,
+        )
+
+        assertEquals(3, merged.size)
+        // Remote BestCine installed by user in official Nuvio is preserved intact (never deleted nor overwritten)
+        assertEquals(remoteBestCineUrl, merged[0].url)
+        assertEquals("BestCine", merged[0].name)
+        assertEquals(true, merged[0].enabled)
+        // Local BestCine token is never uploaded
+        assertTrue(merged.none { it.url.contains("bc_local_app_token") })
+        // Existing remote catalog + local subtitles both kept
+        assertEquals("https://catalog-keep.example.com/manifest.json", merged[1].url)
+        assertEquals("https://opensubtitles-v3.strem.io/manifest.json", merged[2].url)
+    }
+
+    @Test
     fun `layer 2 playback stream lock allows only official BestCine addon`() {
         val official = ManagedAddon(
             manifestUrl = "https://server.bestcine.test/bc_token123/manifest.json",

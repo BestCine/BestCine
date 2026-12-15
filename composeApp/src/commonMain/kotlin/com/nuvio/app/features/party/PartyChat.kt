@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import kotlin.concurrent.Volatile
 import kotlin.random.Random
 
 enum class PartyChatStatus {
@@ -61,6 +62,27 @@ object PartyChat {
     val unread: StateFlow<Int> = _unread.asStateFlow()
 
     val draft = MutableStateFlow("")
+
+    @Volatile
+    private var composerFocused = false
+
+    @Volatile
+    private var dismissKeyboardHandler: (() -> Unit)? = null
+
+    val isComposerFocused: Boolean
+        get() = composerFocused
+
+    fun setComposerFocused(value: Boolean) {
+        composerFocused = value
+    }
+
+    internal fun registerKeyboardDismiss(handler: (() -> Unit)?) {
+        dismissKeyboardHandler = handler
+    }
+
+    fun dismissKeyboard() {
+        dismissKeyboardHandler?.invoke()
+    }
 
     private var room: PartyChatRoom? = null
     private val ownMemberIds = mutableSetOf<String>()

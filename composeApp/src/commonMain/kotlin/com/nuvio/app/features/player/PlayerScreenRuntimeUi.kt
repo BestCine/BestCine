@@ -64,6 +64,7 @@ import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.features.autosync.AutoSyncSyncedSubtitle
 import com.nuvio.app.isDesktop
+import com.nuvio.app.features.party.PartyChat
 import com.nuvio.app.features.player.skip.internalSkipAction
 import com.nuvio.app.features.servers.ServerStreams
 import com.nuvio.app.features.streams.streamAddonInstanceId
@@ -824,14 +825,12 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         }
     }
     Box(modifier = panelModifier) {
-        if (!isDesktop) {
-            RenderParty(
-                runtime = runtime,
-                panelWidth = partyPanelWidth,
-                modal = !dockPartyPanel,
-                panelVisible = showPartyPanel && !isInPip,
-            )
-        }
+        RenderParty(
+            runtime = runtime,
+            panelWidth = partyPanelWidth,
+            modal = !dockPartyPanel,
+            panelVisible = showPartyPanel && !isInPip,
+        )
         RenderPlayerModals(displayedPositionMsProvider = { scrubbingPositionMs ?: playbackSnapshot.positionMs })
     }
 }
@@ -1095,6 +1094,10 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
     playerControlsLog.d { "action=$action ${playerControlLogContext()}" }
     when (action) {
         PlayerControlsAction.ToggleChrome -> {
+            if (PartyChat.isComposerFocused) {
+                PartyChat.dismissKeyboard()
+                return true
+            }
             if (playerControlsLocked) {
                 revealLockedOverlay()
             } else {
@@ -1104,11 +1107,20 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
         PlayerControlsAction.RevealLockedOverlay -> revealLockedOverlay()
         PlayerControlsAction.Back -> requestBack()
         PlayerControlsAction.TogglePlayback -> return toggleFromNativeControls()
-        PlayerControlsAction.KeyboardTogglePlayback -> return toggleFromNativeControls(revealControls = false)
+        PlayerControlsAction.KeyboardTogglePlayback -> {
+            if (PartyChat.isComposerFocused) return false
+            return toggleFromNativeControls(revealControls = false)
+        }
         PlayerControlsAction.SeekBack -> return seekFromNativeControls(-10_000L)
-        PlayerControlsAction.KeyboardSeekBack -> return seekFromNativeControls(-10_000L, revealControls = false)
+        PlayerControlsAction.KeyboardSeekBack -> {
+            if (PartyChat.isComposerFocused) return false
+            return seekFromNativeControls(-10_000L, revealControls = false)
+        }
         PlayerControlsAction.SeekForward -> return seekFromNativeControls(10_000L)
-        PlayerControlsAction.KeyboardSeekForward -> return seekFromNativeControls(10_000L, revealControls = false)
+        PlayerControlsAction.KeyboardSeekForward -> {
+            if (PartyChat.isComposerFocused) return false
+            return seekFromNativeControls(10_000L, revealControls = false)
+        }
         PlayerControlsAction.KeyboardVolumeDown,
         PlayerControlsAction.KeyboardVolumeUp -> {
             return false

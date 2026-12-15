@@ -395,9 +395,6 @@ const buildPartySwitch = (key, title, description, checked, eventType) => {
 const buildPartyHostSettings = party => {
   const section = partyElement("div", "party-host-settings");
   section.appendChild(buildPartySwitch("hostOnly", partyLabel("hostOnlyTitle"), partyLabel("hostOnlyDescription"), party.hostOnly, "partyHostOnly"));
-  section.appendChild(buildPartySwitch("sharing", partyLabel("shareTitle"), partyLabel("shareDescription"), party.sharing, "partySharing"));
-  const note = String(party.shareNote || "").trim();
-  if (note) section.appendChild(partyElement("p", "party-note", note));
   return section;
 };
 
@@ -756,9 +753,6 @@ const applyPartyControls = previous => {
   if ((Number(party.messageToken) || 0) !== (Number(before.messageToken) || 0) && message) {
     showPlayerToast(message, { icon: "icon-party", durationMs: partyMessageDurationMs });
   }
-  if ((Number(party.panelToken) || 0) !== (Number(before.panelToken) || 0) && activeModal !== "party" && !state.isInPip) {
-    openPlayerModal("party");
-  }
   if (!party.active && before.active) closePartyConfirm();
 };
 
@@ -818,12 +812,12 @@ if (window.ResizeObserver) {
 partyButton.addEventListener("click", event => {
   event.stopPropagation();
   noteChromeActivity(true);
-  openPlayerModal("party");
+  send("partyTogglePanel", 1);
 });
 
 partyPill.addEventListener("click", event => {
   event.stopPropagation();
-  openPlayerModal("party");
+  send("partyTogglePanel", 1);
 });
 
 partyCloseButton.addEventListener("click", event => {

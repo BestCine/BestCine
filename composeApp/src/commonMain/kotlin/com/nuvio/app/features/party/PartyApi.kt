@@ -1,14 +1,15 @@
 package com.nuvio.app.features.party
 
-import com.nuvio.app.core.network.SupabaseProvider
-import io.github.jan.supabase.postgrest.exception.PostgrestRestException
-import io.github.jan.supabase.postgrest.postgrest
-import io.github.jan.supabase.postgrest.rpc
+import com.nuvio.app.bestcine.BestCineAccountRepository
+import com.nuvio.app.bestcine.BestCineHmacSigner
+import com.nuvio.app.bestcine.BestCineSession
+import com.nuvio.app.features.addons.httpRequestRaw
+import io.ktor.http.encodeURLQueryComponent
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
@@ -28,119 +29,268 @@ internal object PartyApi {
         encodeDefaults = true
     }
 
-    suspend fun create(identity: PartyIdentity, media: PartyMedia, playback: PartyPlayback?): PartySnapshot =
-        callWithProfile("watch_party_create", identity.profileIndex, buildJsonObject {
-            putIdentity(identity)
-            put("p_media", json.encodeToJsonElement(media))
-            put("p_playback", playback?.let { json.encodeToJsonElement(it) } ?: JsonNull)
-        })
-
-    suspend fun join(code: String, identity: PartyIdentity): PartySnapshot =
-        callWithProfile("watch_party_join", identity.profileIndex, buildJsonObject {
-            put("p_code", code)
-            putIdentity(identity)
-        })
-
-    suspend fun linkProfile(deviceId: String, profileIndex: Int, memberId: String?): PartySnapshot =
-        call("watch_party_link_profile", buildJsonObject {
-            put("p_device_id", deviceId)
-            put("p_profile_index", profileIndex)
-            memberId?.let { put("p_member_id", it) }
-        })
-
-    suspend fun preview(code: String): PartyPreview {
-        val body = SupabaseProvider.client.postgrest.rpc("watch_party_preview", buildJsonObject { put("p_code", code) }).data
-        return json.decodeFromString(PartyPreview.serializer(), body)
+    suspend fun status(): PartyServerStatus {
+        val session = activeSession() ?: return PartyServerStatus(ok = false, enabled = false, error = "sign_in_required")
+        return getJson(
+            session = session,
+            path = "/api/watch-party/status",
+            deserializer = PartyServerStatus.serializer(),
+            fallbackError = { PartyServerStatus(ok = false, enabled = false, error = it) },
+        )
     }
 
-    suspend fun heartbeat(partyId: String, deviceId: String): PartySnapshot =
-        call("watch_party_heartbeat", buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
+    suspend fun create(
+        identity: PartyIdentity,
+        media: PartyMedia,
+        playback: PartyPlayback?,
+        isPublic: Boolean = false,
+    ): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/create", buildJsonObject {
+            putIdentity(identity)
+            put("media", json.encodeToJsonElement(media))
+            put("playback", playback?.let { json.encodeToJsonElement(it) } ?: JsonNull)
+            put("is_public", isPublic)
         })
+    }
 
-    suspend fun update(partyId: String, deviceId: String, media: PartyMedia?, playback: PartyPlayback?): PartySnapshot =
-        call("watch_party_update", buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-            media?.let { put("p_media", json.encodeToJsonElement(it)) }
-            playback?.let { put("p_playback", json.encodeToJsonElement(it)) }
+    suspend fun join(code: String, identity: PartyIdentity): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/join", buildJsonObject {
+            put("code", code)
+            putIdentity(identity)
         })
+    }
 
-    suspend fun leave(partyId: String, deviceId: String): PartySnapshot =
-        call("watch_party_leave", buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-        })
+    suspend fun linkProfile(deviceId: String, profileIndex: Int, memberId: String?): PartySnapshot =
+        PartySnapshot(error = "unavailable")
 
-    suspend fun end(partyId: String, deviceId: String): PartySnapshot =
-        call("watch_party_end", buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-        })
+    suspend fun preview(code: String): PartyPreview {
+        val session = activeSession() ?: return PartyPreview(error = "sign_in_required")
+        val encoded = code.encodeURLQueryComponent()
+        return getJson(
+            session = session,
+            path = "/api/watch-party/preview?code=$encoded",
+            deserializer = PartyPreview.serializer(),
+            fallbackError = { PartyPreview(error = it) },
+        )
+    }
 
-    suspend fun setHostOnly(partyId: String, deviceId: String, hostOnly: Boolean): PartySnapshot =
-        call("watch_party_set_host_only", buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-            put("p_host_only", hostOnly)
+    suspend fun heartbeat(partyId: String, deviceId: String): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/heartbeat", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
         })
+    }
 
-    suspend fun removeMember(partyId: String, deviceId: String, memberId: String): PartySnapshot =
-        call("watch_party_remove_member", buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-            put("p_member_id", memberId)
+    suspend fun update(partyId: String, deviceId: String, media: PartyMedia?, playback: PartyPlayback?): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/update", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+            media?.let { put("media", json.encodeToJsonElement(it)) }
+            playback?.let { put("playback", json.encodeToJsonElement(it)) }
         })
+    }
+
+    suspend fun leave(partyId: String, deviceId: String): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(ok = true)
+        return postSnapshot(session, "/api/watch-party/leave", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+        })
+    }
+
+    suspend fun end(partyId: String, deviceId: String): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/end", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+        })
+    }
+
+    suspend fun setHostOnly(partyId: String, deviceId: String, hostOnly: Boolean): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/host-only", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+            put("host_only", hostOnly)
+        })
+    }
+
+    suspend fun setVisibility(partyId: String, deviceId: String, isPublic: Boolean): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/visibility", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+            put("is_public", isPublic)
+        })
+    }
+
+    suspend fun listPublic(): PublicPartiesResponse {
+        val session = activeSession() ?: return PublicPartiesResponse(ok = false, error = "sign_in_required")
+        return getJson(
+            session = session,
+            path = "/api/watch-party/public",
+            deserializer = PublicPartiesResponse.serializer(),
+            fallbackError = { PublicPartiesResponse(ok = false, error = it) },
+        )
+    }
+
+    suspend fun removeMember(partyId: String, deviceId: String, memberId: String): PartySnapshot {
+        val session = activeSession() ?: return PartySnapshot(error = "sign_in_required")
+        return postSnapshot(session, "/api/watch-party/remove-member", buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+            put("member_id", memberId)
+        })
+    }
 
     suspend fun sendMessage(partyId: String, deviceId: String, body: String, clientId: String): PartyChatSendResult {
-        val params = buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-            put("p_body", body)
-            put("p_client_id", clientId)
+        val session = activeSession() ?: return PartyChatSendResult(error = "sign_in_required")
+        val payload = buildJsonObject {
+            put("party_id", partyId)
+            put("device_id", deviceId)
+            put("body", body)
+            put("client_id", clientId)
         }
-        val response = SupabaseProvider.client.postgrest.rpc("watch_party_send_message", params).data
-        return json.decodeFromString(PartyChatSendResult.serializer(), response)
+        return postJson(
+            session = session,
+            path = "/api/watch-party/chat/send",
+            body = payload,
+            deserializer = PartyChatSendResult.serializer(),
+            fallbackError = { PartyChatSendResult(error = it) },
+        )
     }
 
     suspend fun listMessages(partyId: String, deviceId: String, after: Long?): PartyChatHistory {
-        val params = buildJsonObject {
-            put("p_party_id", partyId)
-            put("p_device_id", deviceId)
-            after?.let { put("p_after", it) }
+        val session = activeSession() ?: return PartyChatHistory(error = "sign_in_required")
+        val query = buildString {
+            append("party_id=").append(partyId.encodeURLQueryComponent())
+            append("&device_id=").append(deviceId.encodeURLQueryComponent())
+            if (after != null && after > 0L) append("&after=").append(after)
         }
-        val response = SupabaseProvider.client.postgrest.rpc("watch_party_list_messages", params).data
-        return json.decodeFromString(PartyChatHistory.serializer(), response)
+        return getJson(
+            session = session,
+            path = "/api/watch-party/chat/list?$query",
+            deserializer = PartyChatHistory.serializer(),
+            fallbackError = { PartyChatHistory(error = it) },
+        )
     }
 
-    suspend fun clock(): Long =
-        SupabaseProvider.client.postgrest.rpc("watch_party_clock").data.trim().toLong()
-
-    suspend fun enabled(): Boolean =
-        SupabaseProvider.client.postgrest.rpc("watch_party_enabled").data.trim().toBooleanStrict()
-
-    private suspend fun call(function: String, params: JsonObject): PartySnapshot {
-        val body = SupabaseProvider.client.postgrest.rpc(function, params).data
-        return json.decodeFromString(PartySnapshot.serializer(), body)
+    suspend fun clock(): Long? {
+        val session = activeSession() ?: return null
+        val result = getJson(
+            session = session,
+            path = "/api/watch-party/clock",
+            deserializer = PartyClockResponse.serializer(),
+            fallbackError = { PartyClockResponse(ok = false, serverTimeMs = null) },
+        )
+        return result.serverTimeMs
     }
 
-    private suspend fun callWithProfile(function: String, profileIndex: Int?, params: JsonObject): PartySnapshot {
-        if (profileIndex == null) return call(function, params)
-        return try {
-            call(function, JsonObject(params + ("p_profile_index" to JsonPrimitive(profileIndex))))
-        } catch (error: PostgrestRestException) {
-            if (error.code != MISSING_FUNCTION) throw error
-            call(function, params)
+    internal fun activeSession(): BestCineSession? {
+        BestCineAccountRepository.ensureLoaded()
+        return BestCineAccountRepository.state.value.session
+            ?.takeIf { it.user.tokenInstalacao.isNotBlank() && it.normalizedBaseUrl.isNotBlank() }
+    }
+
+    internal fun buildWebSocketUrl(
+        baseUrl: String,
+        token: String,
+        partyId: String,
+        memberId: String,
+    ): String {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val wsBase = when {
+            cleanBase.startsWith("https://", ignoreCase = true) -> "wss://" + cleanBase.substring(8)
+            cleanBase.startsWith("http://", ignoreCase = true) -> "ws://" + cleanBase.substring(7)
+            cleanBase.startsWith("wss://", ignoreCase = true) || cleanBase.startsWith("ws://", ignoreCase = true) -> cleanBase
+            else -> "wss://$cleanBase"
+        }
+        val qToken = token.trim().encodeURLQueryComponent()
+        val qParty = partyId.trim().encodeURLQueryComponent()
+        val qMember = memberId.trim().encodeURLQueryComponent()
+        return "$wsBase/ws/watch-party?token=$qToken&party_id=$qParty&member_id=$qMember"
+    }
+
+    private suspend fun postSnapshot(session: BestCineSession, path: String, body: JsonObject): PartySnapshot =
+        postJson(
+            session = session,
+            path = path,
+            body = body,
+            deserializer = PartySnapshot.serializer(),
+            fallbackError = { PartySnapshot(error = it) },
+        )
+
+    private suspend fun <T> getJson(
+        session: BestCineSession,
+        path: String,
+        deserializer: DeserializationStrategy<T>,
+        fallbackError: (String) -> T,
+    ): T {
+        val url = "${session.normalizedBaseUrl}$path"
+        val headers = authHeaders(session, url, isPost = false)
+        val response = httpRequestRaw(
+            method = "GET",
+            url = url,
+            headers = headers,
+            body = "",
+        )
+        return decodeResponse(response.status, response.body, deserializer, fallbackError)
+    }
+
+    private suspend fun <T> postJson(
+        session: BestCineSession,
+        path: String,
+        body: JsonObject,
+        deserializer: DeserializationStrategy<T>,
+        fallbackError: (String) -> T,
+    ): T {
+        val url = "${session.normalizedBaseUrl}$path"
+        val headers = authHeaders(session, url, isPost = true)
+        val response = httpRequestRaw(
+            method = "POST",
+            url = url,
+            headers = headers,
+            body = body.toString(),
+        )
+        return decodeResponse(response.status, response.body, deserializer, fallbackError)
+    }
+
+    private fun <T> decodeResponse(
+        statusCode: Int,
+        rawBody: String,
+        deserializer: DeserializationStrategy<T>,
+        fallbackError: (String) -> T,
+    ): T {
+        val trimmed = rawBody.trim()
+        if (trimmed.isNotEmpty()) {
+            val decoded = runCatching { json.decodeFromString(deserializer, trimmed) }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return when (statusCode) {
+            401 -> fallbackError("sign_in_required")
+            403 -> fallbackError("unavailable")
+            429 -> fallbackError("rate_limited")
+            else -> fallbackError("network")
         }
     }
+
+    private fun authHeaders(session: BestCineSession, url: String, isPost: Boolean): Map<String, String> =
+        buildMap {
+            put("Accept", "application/json")
+            put("Authorization", "Bearer ${session.user.tokenInstalacao.trim()}")
+            put("Cache-Control", "no-cache")
+            if (isPost) put("Content-Type", "application/json; charset=utf-8")
+            putAll(BestCineHmacSigner.buildHeadersForUrl(url))
+        }
 
     private fun JsonObjectBuilder.putIdentity(identity: PartyIdentity) {
-        put("p_device_id", identity.deviceId)
-        put("p_display_name", identity.displayName)
-        put("p_avatar_url", identity.avatarUrl)
-        put("p_avatar_color", identity.avatarColor)
+        put("device_id", identity.deviceId)
+        put("display_name", sanitizePartyDisplayName(identity.displayName))
+        identity.avatarUrl?.takeIf(::isSafePartyAvatarUrl)?.let { put("avatar_url", it) }
+        identity.avatarColor?.let { put("avatar_color", it) }
     }
-
-    private const val MISSING_FUNCTION = "PGRST202"
 }

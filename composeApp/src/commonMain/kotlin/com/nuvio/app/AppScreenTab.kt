@@ -5,6 +5,7 @@ import com.nuvio.app.core.ui.NativeNavigationTab
 enum class AppScreenTab {
     Home,
     Tv,
+    Party,
     Search,
     Library,
     Settings,
@@ -19,6 +20,7 @@ enum class AppScreenTab {
 internal fun AppScreenTab.toNativeNavigationTab(): NativeNavigationTab = when (this) {
     AppScreenTab.Home -> NativeNavigationTab.Home
     AppScreenTab.Tv -> NativeNavigationTab.Tv
+    AppScreenTab.Party -> NativeNavigationTab.Party
     AppScreenTab.Search -> NativeNavigationTab.Search
     AppScreenTab.Library -> NativeNavigationTab.Library
     AppScreenTab.Settings -> NativeNavigationTab.Settings
@@ -27,6 +29,7 @@ internal fun AppScreenTab.toNativeNavigationTab(): NativeNavigationTab = when (t
 internal fun NativeNavigationTab.toAppScreenTab(): AppScreenTab = when (this) {
     NativeNavigationTab.Home -> AppScreenTab.Home
     NativeNavigationTab.Tv -> AppScreenTab.Tv
+    NativeNavigationTab.Party -> AppScreenTab.Party
     NativeNavigationTab.Search -> AppScreenTab.Search
     NativeNavigationTab.Library -> AppScreenTab.Library
     NativeNavigationTab.Settings -> AppScreenTab.Settings

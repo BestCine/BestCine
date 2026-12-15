@@ -6,6 +6,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import com.nuvio.app.features.party.PartyChat
 import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.player.skip.internalSkipAction
 import kotlinx.coroutines.delay
@@ -202,18 +203,14 @@ internal fun PlayerScreenRuntime.applyNativePlaybackState(play: Boolean) {
         publishPartyPlayback(positionMs = if (restart) 0L else currentPlaybackPositionMs())
         return
     }
-    when {
-        play == shouldPlay -> Unit
-        !play -> {
-            partyBehind = true
-            shouldPlay = false
-        }
-        partyBehind -> shouldPlay = true
-        else -> {
-            playerController?.pause()
-            partyBlocksControl()
-        }
+    if (play == shouldPlay) return
+    partyBehind = false
+    if (shouldPlay) {
+        playerController?.play()
+    } else {
+        playerController?.pause()
     }
+    partyBlocksControl()
 }
 
 internal fun PlayerScreenRuntime.seekFromNativeControls(offsetMs: Long, revealControls: Boolean = true): Boolean {
@@ -421,6 +418,10 @@ internal fun PlayerScreenRuntime.deactivateHoldToSpeed() {
 @Composable
 internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfaceGestureCallbacks {
     val onSurfaceTap = rememberUpdatedState { offset: Offset ->
+        if (PartyChat.isComposerFocused) {
+            PartyChat.dismissKeyboard()
+            return@rememberUpdatedState
+        }
         if (playerControlsLocked) {
             revealLockedOverlay()
             return@rememberUpdatedState

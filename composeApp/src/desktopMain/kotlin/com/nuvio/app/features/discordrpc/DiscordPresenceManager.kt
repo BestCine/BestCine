@@ -118,6 +118,7 @@ private fun AppScreenTab.toPortuguesePresenceDetails(): Pair<String, String?> = 
             "Assistindo TV ao Vivo" to null
         }
     }
+    AppScreenTab.Party -> "Explorando Sessões em Grupo" to null
     AppScreenTab.Search -> "Buscando Filmes e Séries" to null
     AppScreenTab.Library -> "Na Biblioteca" to null
     AppScreenTab.Settings -> "Nas Configurações" to null

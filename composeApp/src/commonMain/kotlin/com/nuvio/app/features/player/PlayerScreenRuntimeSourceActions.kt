@@ -549,6 +549,66 @@ internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
     }
 }
 
+internal fun PlayerScreenRuntime.playPartyTargetEpisode(targetVideo: MetaVideo) {
+    val targetSeason = targetVideo.season ?: return
+    val targetEpisode = targetVideo.episode ?: return
+    val playbackKey = activePlaybackKey
+    nextEpisodePreloadTriggered = false
+    nextEpisodeAutoPlayAutomatic = false
+    val targetInfo = com.nuvio.app.features.player.skip.NextEpisodeInfo(
+        videoId = targetVideo.id,
+        season = targetSeason,
+        episode = targetEpisode,
+        title = targetVideo.title.orEmpty(),
+        thumbnail = targetVideo.thumbnail,
+        overview = targetVideo.overview,
+        released = targetVideo.released,
+        hasAired = true,
+        isWatched = false,
+        unairedMessage = null,
+    )
+    fun isCurrentRequest(): Boolean = playbackKey == activePlaybackKey
+    scope.launchPlayerNextEpisodeAutoPlay(
+        previousJob = nextEpisodeAutoPlayJob,
+        nextEpisodeInfo = targetInfo,
+        allEpisodes = playerMetaVideos,
+        parentMetaId = parentMetaId,
+        parentMetaType = parentMetaType,
+        contentType = contentType,
+        settings = playerSettingsUiState,
+        currentStreamBingeGroup = currentStreamBingeGroup,
+        onDownloadedEpisodeSelected = { item, episode ->
+            if (isCurrentRequest()) switchToDownloadedEpisode(item, episode)
+        },
+        onEpisodeStreamSelected = { stream, episode, tried ->
+            if (isCurrentRequest()) switchToEpisodeStream(stream, episode, autoSelection = tried)
+        },
+        onManualSelectionRequired = { video ->
+            if (isCurrentRequest()) {
+                episodeStreamsPanelState = EpisodeStreamsPanelState(
+                    showStreams = true,
+                    selectedEpisode = video,
+                )
+                showEpisodesPanel = true
+            }
+        },
+        onSearchingChanged = {
+            if (playbackKey == activePlaybackKey) nextEpisodeAutoPlaySearching = it
+        },
+        onSourceNameChanged = {
+            if (playbackKey == activePlaybackKey) nextEpisodeAutoPlaySourceName = it
+        },
+        onCountdownChanged = {
+            if (playbackKey == activePlaybackKey) nextEpisodeAutoPlayCountdown = it
+        },
+        onNextEpisodeCardVisibleChanged = {
+            if (playbackKey == activePlaybackKey) showNextEpisodeCard = it
+        },
+    )?.let { job ->
+        nextEpisodeAutoPlayJob = job
+    }
+}
+
 internal fun PlayerScreenRuntime.openSourcesPanel() {
     val vid = activeVideoId ?: return
     PlayerStreamsRepository.loadSources(

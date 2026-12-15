@@ -107,7 +107,7 @@
 
                 <data android:scheme="stremio" />
             </intent-filter>
-            <intent-filter android:autoVerify="true">
+            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
@@ -115,8 +115,8 @@
 
                 <data
                     android:scheme="https"
-                    android:host="nuvio.tv"
-                    android:pathPrefix="/party/" />
+                    android:host="bestcine.github.io"
+                    android:pathPrefix="/party" />
             </intent-filter>
         </activity>
 

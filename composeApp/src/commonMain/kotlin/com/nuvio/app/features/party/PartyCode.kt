@@ -17,6 +17,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -103,19 +104,25 @@ internal fun CodeSlots(
     textStyle: TextStyle = MaterialTheme.typography.headlineSmall,
     slotHeight: Dp = 48.dp,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        repeat(PARTY_CODE_LENGTH) { index ->
-            CodeSlot(
-                char = code.getOrNull(index),
-                active = index == activeIndex,
-                textStyle = textStyle,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(slotHeight),
-            )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val compact = maxWidth < 260.dp
+        val gap = if (compact) 6.dp else 12.dp
+        val resolvedHeight = if (compact) minOf(slotHeight, 40.dp) else slotHeight
+        val resolvedStyle = if (compact) MaterialTheme.typography.titleLarge else textStyle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            repeat(PARTY_CODE_LENGTH) { index ->
+                CodeSlot(
+                    char = code.getOrNull(index),
+                    active = index == activeIndex,
+                    textStyle = resolvedStyle,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(resolvedHeight),
+                )
+            }
         }
     }
 }

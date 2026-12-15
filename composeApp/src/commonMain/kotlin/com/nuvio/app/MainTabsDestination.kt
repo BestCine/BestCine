@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Scaffold
@@ -196,6 +197,12 @@ internal fun MainTabsDestination(
                 label = "TV",
             ),
             FloatingNavigationItem(
+                selected = selectedTab == AppScreenTab.Party,
+                onClick = { onTabSelected(AppScreenTab.Party) },
+                icon = Icons.Rounded.Groups,
+                label = "Party",
+            ),
+            FloatingNavigationItem(
                 selected = selectedTab == AppScreenTab.Search,
                 onClick = { onTabSelected(AppScreenTab.Search) },
                 drawable = Res.drawable.sidebar_search,
@@ -246,6 +253,12 @@ internal fun MainTabsDestination(
                             onClick = { onTabSelected(AppScreenTab.Tv) },
                             icon = Icons.Rounded.LiveTv,
                             contentDescription = "TV",
+                        )
+                        NavItem(
+                            selected = selectedTab == AppScreenTab.Party,
+                            onClick = { onTabSelected(AppScreenTab.Party) },
+                            icon = Icons.Rounded.Groups,
+                            contentDescription = "Party",
                         )
                         NavItem(
                             selected = selectedTab == AppScreenTab.Search,
@@ -360,6 +373,12 @@ internal fun MainTabsDestination(
                             onClick = { onTabSelected(AppScreenTab.Tv) },
                             icon = Icons.Rounded.LiveTv,
                             label = "TV",
+                        ),
+                        FloatingNavigationItem(
+                            selected = selectedTab == AppScreenTab.Party,
+                            onClick = { onTabSelected(AppScreenTab.Party) },
+                            icon = Icons.Rounded.Groups,
+                            label = "Party",
                         ),
                         FloatingNavigationItem(
                             selected = selectedTab == AppScreenTab.Search,
