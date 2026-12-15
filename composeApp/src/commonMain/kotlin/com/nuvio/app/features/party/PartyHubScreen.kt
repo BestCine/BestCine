@@ -114,6 +114,7 @@ fun PartyHubScreen(
     val partyState by PartyRepository.state.collectAsStateWithLifecycle()
     val publicParties by PartyRepository.publicParties.collectAsStateWithLifecycle()
     val loading by PartyRepository.loadingPublicParties.collectAsStateWithLifecycle()
+    val hasLoadedOnce by PartyRepository.publicPartiesLoadedOnce.collectAsStateWithLifecycle()
     val available by PartyRepository.available.collectAsStateWithLifecycle()
     val accountState by BestCineAccountRepository.state.collectAsStateWithLifecycle()
     val bottomOverlayPadding = LocalNuvioBottomNavigationOverlayPadding.current
@@ -122,14 +123,31 @@ fun PartyHubScreen(
 
     var selectedFilter by remember { mutableStateOf(PartyHubFilter.All) }
     var joiningPartyId by remember { mutableStateOf<String?>(null) }
+    var manualRefreshing by remember { mutableStateOf(false) }
+
+    fun triggerManualRefresh() {
+        if (manualRefreshing) return
+        manualRefreshing = true
+        scope.launch {
+            try {
+                PartyRepository.refreshStatus()
+                PartyRepository.refreshPublicParties(silent = true)
+            } finally {
+                manualRefreshing = false
+            }
+        }
+    }
 
     LaunchedEffect(isSelectedTab, accountState.isConnected) {
         if (!isSelectedTab) return@LaunchedEffect
+        val firstLoad = !PartyRepository.publicPartiesLoadedOnce.value
         PartyRepository.refreshStatus()
-        PartyRepository.refreshPublicParties()
-        while (isActive) {
-            delay(15_000L)
-            PartyRepository.refreshPublicParties()
+        PartyRepository.refreshPublicParties(silent = !firstLoad)
+        // Auto-refresh silencioso e econômico: 45s, limite de ~10 min parado na aba (nunca pisca a tela).
+        repeat(13) {
+            delay(45_000L)
+            if (!isActive) return@LaunchedEffect
+            PartyRepository.refreshPublicParties(silent = true)
         }
     }
 
@@ -204,14 +222,9 @@ fun PartyHubScreen(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 PartyHubHeader(
                     compact = maxWidth < 600.dp,
-                    loading = loading,
+                    loading = manualRefreshing,
                     onEnterCode = onOpenJoinWithCode,
-                    onRefresh = {
-                        scope.launch {
-                            PartyRepository.refreshStatus()
-                            PartyRepository.refreshPublicParties()
-                        }
-                    },
+                    onRefresh = ::triggerManualRefresh,
                 )
             }
 
@@ -258,32 +271,36 @@ fun PartyHubScreen(
                             title = stringResource(Res.string.party_hub_title),
                             description = stringResource(Res.string.party_sign_in_required),
                             showEnterCode = false,
+                            refreshing = false,
                             onEnterCode = onOpenJoinWithCode,
+                            onRefresh = null,
                         )
                     }
                 }
-                !available && !loading -> {
+                !available && hasLoadedOnce -> {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         PartyHubEmptyCard(
                             title = stringResource(Res.string.party_hub_title),
                             description = stringResource(Res.string.party_unavailable),
                             showEnterCode = false,
+                            refreshing = manualRefreshing,
                             onEnterCode = onOpenJoinWithCode,
+                            onRefresh = ::triggerManualRefresh,
                         )
                     }
                 }
-                loading && publicParties.isEmpty() -> {
+                !hasLoadedOnce && (loading || publicParties.isEmpty()) -> {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 64.dp),
+                                .padding(vertical = 72.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(
                                 color = BestCineBranding.PrimaryBlueBright,
                                 strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(30.dp),
                             )
                         }
                     }
@@ -294,7 +311,9 @@ fun PartyHubScreen(
                             title = stringResource(Res.string.party_hub_empty_title),
                             description = stringResource(Res.string.party_hub_empty_description),
                             showEnterCode = true,
+                            refreshing = manualRefreshing,
                             onEnterCode = onOpenJoinWithCode,
+                            onRefresh = ::triggerManualRefresh,
                         )
                     }
                 }
@@ -728,68 +747,135 @@ private fun PartyHubEmptyCard(
     title: String,
     description: String,
     showEnterCode: Boolean,
+    refreshing: Boolean = false,
     onEnterCode: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF0D1422),
-        border = BorderStroke(1.dp, Color(0xFF22314A).copy(alpha = 0.72f)),
+        shape = RoundedCornerShape(22.dp),
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, Color(0xFF233554).copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp),
+            .padding(top = 18.dp),
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 36.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(BestCineBranding.PrimaryBlue.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Groups,
-                    contentDescription = null,
-                    tint = BestCineBranding.PrimaryBlueBright,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.colors.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = tokens.colors.textSecondary,
-                textAlign = TextAlign.Center,
-            )
-            if (showEnterCode) {
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = onEnterCode,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BestCineBranding.PrimaryBlue,
-                        contentColor = Color.White,
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF101A2E),
+                            Color(0xFF0A101D),
+                        ),
                     ),
+                )
+                .padding(horizontal = 28.dp, vertical = 48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    BestCineBranding.PrimaryBlueBright.copy(alpha = 0.28f),
+                                    BestCineBranding.PrimaryBlue.copy(alpha = 0.08f),
+                                ),
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(Res.string.party_hub_enter_code),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                    Icon(
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = null,
+                        tint = BestCineBranding.PrimaryBlueBright,
+                        modifier = Modifier.size(34.dp),
                     )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.colors.textPrimary,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.colors.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                if (showEnterCode || onRefresh != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showEnterCode) {
+                            Button(
+                                onClick = onEnterCode,
+                                shape = RoundedCornerShape(11.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BestCineBranding.PrimaryBlue,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = stringResource(Res.string.party_hub_enter_code),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (onRefresh != null) {
+                            Surface(
+                                onClick = { if (!refreshing) onRefresh() },
+                                shape = RoundedCornerShape(11.dp),
+                                color = Color.White.copy(alpha = 0.06f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    if (refreshing) {
+                                        CircularProgressIndicator(
+                                            color = BestCineBranding.PrimaryBlueBright,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = tokens.colors.textPrimary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(Res.string.party_hub_refresh),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.colors.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

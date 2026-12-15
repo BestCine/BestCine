@@ -1,5 +1,8 @@
 package com.nuvio.app.features.addons
 
+import com.nuvio.app.features.streams.StreamBehaviorHints
+import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.filterTorrentioStreamsForAccountPlan
 import com.nuvio.app.features.streams.isAllowedStreamProvider
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -212,5 +215,35 @@ class CatalogOnlyAddonPolicyTest {
         assertTrue(officialTorrentio.manifest!!.isCatalogOnlyAllowed)
         assertFalse(spoofedTorrentio.isAllowedStreamProvider())
         assertFalse(spoofedTorrentio.manifest!!.isCatalogOnlyAllowed)
+    }
+
+    @Test
+    fun `free account hides 4k torrentio streams while supporter sees all`() {
+        val s4k = StreamItem(
+            name = "Torrentio\n4k DV | HDR10+",
+            title = "Movie.2026.2160p.WEB-DL.mkv",
+            addonName = "Torrentio",
+            addonId = "com.stremio.torrentio.addon",
+        )
+        val sUhd = StreamItem(
+            name = "Torrentio",
+            description = "Movie.2026.UHD.BluRay.HEVC",
+            addonName = "Torrentio",
+            addonId = "com.stremio.torrentio.addon",
+        )
+        val s1080 = StreamItem(
+            name = "Torrentio\n1080p",
+            title = "Movie.2026.1080p.WEB-DL.mkv",
+            behaviorHints = StreamBehaviorHints(filename = "Movie.2026.1080p.WEB-DL.mkv"),
+            addonName = "Torrentio",
+            addonId = "com.stremio.torrentio.addon",
+        )
+        val all = listOf(s4k, sUhd, s1080)
+
+        val freeFiltered = filterTorrentioStreamsForAccountPlan(all, isOfficialTorrentio = true, isApoiadorOrVip = false)
+        assertEquals(listOf(s1080), freeFiltered)
+
+        val supporterFiltered = filterTorrentioStreamsForAccountPlan(all, isOfficialTorrentio = true, isApoiadorOrVip = true)
+        assertEquals(all, supporterFiltered)
     }
 }

@@ -78,6 +78,9 @@ object PartyRepository {
     private val _loadingPublicParties = MutableStateFlow(false)
     val loadingPublicParties: StateFlow<Boolean> = _loadingPublicParties.asStateFlow()
 
+    private val _publicPartiesLoadedOnce = MutableStateFlow(false)
+    val publicPartiesLoadedOnce: StateFlow<Boolean> = _publicPartiesLoadedOnce.asStateFlow()
+
     private val _publicPartiesError = MutableStateFlow<PartyError?>(null)
     val publicPartiesError: StateFlow<PartyError?> = _publicPartiesError.asStateFlow()
 
@@ -103,6 +106,9 @@ object PartyRepository {
                     lastAccountSignature = null
                     _enabled.value = false
                     _canCreate.value = false
+                    _publicParties.value = emptyList()
+                    _publicPartiesLoadedOnce.value = false
+                    _loadingPublicParties.value = false
                     if (_state.value.party != null) {
                         mutex.withLock { stopSession() }
                     }
@@ -148,18 +154,21 @@ object PartyRepository {
     suspend fun create(media: PartyMedia, isPublic: Boolean = false): PartyError? =
         start { identity -> PartyApi.create(identity, media, null, isPublic) }
 
-    fun refreshPublicPartiesAsync() {
-        scope.launch { refreshPublicParties() }
+    fun refreshPublicPartiesAsync(silent: Boolean = false) {
+        scope.launch { refreshPublicParties(silent = silent) }
     }
 
-    suspend fun refreshPublicParties() {
+    suspend fun refreshPublicParties(silent: Boolean = false) {
         withContext(dispatcher) {
             if (!isSignedIn) {
                 _publicParties.value = emptyList()
                 _publicPartiesError.value = PartyError.SignInRequired
+                _publicPartiesLoadedOnce.value = true
                 return@withContext
             }
-            _loadingPublicParties.value = true
+            if (!silent) {
+                _loadingPublicParties.value = true
+            }
             try {
                 val response = PartyApi.listPublic()
                 val failure = partyErrorOf(response.error)
@@ -175,7 +184,10 @@ object PartyRepository {
                 log.w(error) { "Failed to load public watch parties" }
                 _publicPartiesError.value = PartyError.Network
             } finally {
-                _loadingPublicParties.value = false
+                _publicPartiesLoadedOnce.value = true
+                if (!silent) {
+                    _loadingPublicParties.value = false
+                }
             }
         }
     }

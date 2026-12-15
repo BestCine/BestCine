@@ -1,9 +1,11 @@
 package com.nuvio.app.features.streams
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.bestcine.BestCineAnimeIdResolver
 import com.nuvio.app.features.addons.buildAddonResourceUrl
 import com.nuvio.app.features.addons.fetchAddonResponseText
+import com.nuvio.app.features.addons.isOfficialTorrentio
 import com.nuvio.app.features.debrid.LocalDebridAvailabilityService
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.plugins.pluginContentId
@@ -64,7 +66,33 @@ internal class StreamSearchTargets(
                 add("plugin:${group.addonId}:${group.scrapers.joinToString(",") { it.id }}")
             }
             add("debrid:$debridConfiguration")
+            val isSupporter = BestCineAccountRepository.state.value.session?.user?.isApoiadorOrVip == true
+            add("plan:${if (isSupporter) "supporter" else "free"}")
         }.joinToString("|")
+}
+
+private val TORRENTIO_4K_QUALITY_REGEX = Regex(
+    pattern = """(?:^|[^a-z0-9])(4k|2160p?|uhd|ultra\s*hd)(?:$|[^a-z0-9])""",
+    option = RegexOption.IGNORE_CASE,
+)
+
+internal fun StreamItem.isFourKQuality(): Boolean =
+    sequenceOf(
+        name,
+        title,
+        description,
+        behaviorHints.filename,
+        behaviorHints.bingeGroup,
+        url,
+    ).any { field -> !field.isNullOrBlank() && TORRENTIO_4K_QUALITY_REGEX.containsMatchIn(field) }
+
+internal fun filterTorrentioStreamsForAccountPlan(
+    streams: List<StreamItem>,
+    isOfficialTorrentio: Boolean,
+    isApoiadorOrVip: Boolean,
+): List<StreamItem> {
+    if (!isOfficialTorrentio || isApoiadorOrVip) return streams
+    return streams.filterNot { it.isFourKQuality() }
 }
 
 /**
@@ -310,8 +338,13 @@ private fun CoroutineScope.launchStreamSearchTasks(
                 )
             }.fold(
                 onSuccess = { streams ->
-                    log.d { "Got ${streams.size} streams from ${addon.addonName}" }
-                    AddonStreamGroup(addon.addonName, addon.addonId, streams, isLoading = false)
+                    val filteredStreams = filterTorrentioStreamsForAccountPlan(
+                        streams = streams,
+                        isOfficialTorrentio = addon.manifest.isOfficialTorrentio,
+                        isApoiadorOrVip = BestCineAccountRepository.state.value.session?.user?.isApoiadorOrVip == true,
+                    )
+                    log.d { "Got ${filteredStreams.size} streams from ${addon.addonName}" }
+                    AddonStreamGroup(addon.addonName, addon.addonId, filteredStreams, isLoading = false)
                 },
                 onFailure = { error ->
                     log.w(error) { "Failed to fetch streams from ${addon.addonName}" }
