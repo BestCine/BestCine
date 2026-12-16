@@ -20,6 +20,8 @@ internal data class PartyIdentity(
     val avatarUrl: String?,
     val avatarColor: String?,
     val profileIndex: Int?,
+    val profileName: String? = null,
+    val parentalRestricted: Boolean = false,
 )
 
 internal object PartyApi {
@@ -292,5 +294,12 @@ internal object PartyApi {
         put("display_name", sanitizePartyDisplayName(identity.displayName))
         identity.avatarUrl?.takeIf(::isSafePartyAvatarUrl)?.let { put("avatar_url", it) }
         identity.avatarColor?.let { put("avatar_color", it) }
+        identity.profileIndex?.let { put("profile_index", it.coerceIn(1, 6)) }
+        identity.profileName?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            put("profile_name", sanitizePartyDisplayName(it))
+        }
+        if (identity.parentalRestricted) {
+            put("parental_restricted", true)
+        }
     }
 }

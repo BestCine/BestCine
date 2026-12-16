@@ -296,6 +296,19 @@ object LibraryRepository {
     private fun isActiveOperation(token: LibraryProfileToken): Boolean =
         localState.isCurrent(token) && ProfileRepository.activeProfileId == token.profileId
 
+    internal fun exportLocalItemsForBootstrap(profileId: Int): List<LibraryItem> {
+        if (ProfileRepository.activeProfileId != profileId) return emptyList()
+        ensureLoaded()
+        return localState.snapshot().items.filterNot { ServerItemRef.isServerId(it.id) }
+    }
+
+    internal fun resetDeltaCursorForAccountMigration(profileId: Int) {
+        if (ProfileRepository.activeProfileId != profileId) return
+        ensureLoaded()
+        val updated = localState.resetDeltaState()
+        persist(updated)
+    }
+
     suspend fun toggleSaved(
         item: LibraryItem,
         confirmedRemovalProviders: Set<TrackingProviderId> = emptySet(),

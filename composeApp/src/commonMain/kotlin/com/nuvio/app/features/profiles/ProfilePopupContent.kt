@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +87,11 @@ internal fun ProfilePopupContent(
     val panelAlignment = if (opensBelow) Alignment.TopCenter else Alignment.BottomCenter
     val dismissPopup by rememberUpdatedState(onDismissRequest)
     var panelBounds by remember { mutableStateOf(Rect.Zero) }
-    val items: List<NuvioProfile?> = if (profiles.size < MAX_PROFILES) profiles + listOf(null) else profiles
+    val accountState by com.nuvio.app.bestcine.BestCineAccountRepository.state.collectAsState()
+    val maxProfiles = remember(accountState.session?.user?.plano) {
+        ProfileRepository.maxProfilesForCurrentAccount()
+    }
+    val items: List<NuvioProfile?> = if (profiles.size < maxProfiles) profiles + listOf(null) else profiles
     BoxWithConstraints(modifier.widthIn(max = 336.dp)) {
         val availableWidth = (maxWidth - 32.dp).coerceAtLeast(0.dp)
         val preferredColumns = if (items.size == 4) 2 else items.size.coerceAtMost(3)

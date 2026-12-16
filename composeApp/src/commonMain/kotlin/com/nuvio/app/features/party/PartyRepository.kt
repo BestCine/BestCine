@@ -761,18 +761,28 @@ object PartyRepository {
     private suspend fun identity(): PartyIdentity {
         val accountUser = BestCineAccountRepository.state.value.session?.user
         val profile = ProfileRepository.state.value.activeProfile
+        val profileIdx = (profile?.profileIndex ?: ProfileRepository.activeProfileId).coerceIn(1, 6)
         val displayName = sanitizePartyDisplayName(
             raw = accountUser?.nome,
             fallback = profile?.name ?: DEFAULT_NAME,
         )
-        val avatarUrl = accountUser?.avatar?.takeIf(::isSafePartyAvatarUrl)
+        val profileAvatarUrl = profile?.avatarUrl?.takeIf(::isSafePartyAvatarUrl)
             ?: profile?.let { AvatarRepository.shareableImageUrl(it) }?.takeIf(::isSafePartyAvatarUrl)
+        val avatarUrl = if (profileIdx > 1) {
+            profileAvatarUrl
+        } else {
+            accountUser?.avatar?.takeIf(::isSafePartyAvatarUrl) ?: profileAvatarUrl
+        }
+        val parentalRestricted = profileIdx > 1 &&
+            com.nuvio.app.bestcine.BestCineParentalControl.isRestricted(profile)
         return PartyIdentity(
             deviceId = deviceId(),
             displayName = displayName,
             avatarUrl = avatarUrl,
             avatarColor = profile?.avatarColorHex?.takeIf { COLOR_PATTERN.matches(it) },
-            profileIndex = profile?.profileIndex,
+            profileIndex = profileIdx,
+            profileName = profile?.name?.trim()?.takeIf { it.isNotEmpty() },
+            parentalRestricted = parentalRestricted,
         )
     }
 

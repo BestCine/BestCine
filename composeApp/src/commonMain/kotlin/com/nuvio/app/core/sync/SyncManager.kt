@@ -412,6 +412,7 @@ object SyncManager {
             if (ProfileRepository.activeProfileId != profileId) return@launch
 
             log.i { "Full profile sync started profile=$profileId reason=$reason" }
+            BestCineSyncBootstrap.ensureBootstrapped(profileId)
             runCatching { ProfileRepository.pullProfiles() }
             WatchProgressSourceCoordinator.pauseAutomaticTransitions()
             val syncResult = try {
@@ -487,6 +488,7 @@ object SyncManager {
             if (ProfileRepository.activeProfileId != profileId) return@launch
 
             log.i { "Activity sync started profile=$profileId reason=$reason" }
+            BestCineSyncBootstrap.ensureBootstrapped(profileId)
             runCatching { ProfileRepository.pullProfiles() }
             val syncResult = runActivityProfileSync(
                 profileId = profileId,

@@ -122,8 +122,8 @@ object WatchedRepository {
         val sourceOperation: WatchedSourceOperation,
     )
 
-    private const val watchedItemsPageSize = 900
-    private const val watchedItemsDeltaPageSize = 900
+    private const val watchedItemsPageSize = 500
+    private const val watchedItemsDeltaPageSize = 500
     private const val watchedDeltaOperationUpsert = "upsert"
     private const val watchedDeltaOperationDelete = "delete"
     private const val watchedDiagnosticSampleLimit = 10
@@ -1390,6 +1390,20 @@ object WatchedRepository {
     private fun connectedWatchedProviderIds(): Set<TrackingProviderId> =
         TrackingProviderRegistry.connectedWatchedProviders()
             .mapTo(linkedSetOf()) { provider -> provider.providerId }
+
+    internal fun exportLocalNuvioItemsForBootstrap(profileId: Int): List<WatchedItem> {
+        if (ProfileRepository.activeProfileId != profileId) return emptyList()
+        ensureLoaded()
+        return itemsStore.read { nuvioItems, _, _, _ -> nuvioItems.values.toList() }
+    }
+
+    internal fun resetDeltaCursorForAccountMigration(profileId: Int) {
+        if (ProfileRepository.activeProfileId != profileId) return
+        ensureLoaded()
+        deltaCursorEventId = 0L
+        deltaInitialized = false
+        persist()
+    }
 }
 
 internal data class WatchedSnapshotMerge(

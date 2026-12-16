@@ -171,7 +171,7 @@ object SearchRepository {
             }
         }
         val loaders: List<suspend () -> HomeCatalogSection> =
-            requests.map { request -> suspend { request.toSection(forceRefresh = forceRefresh) } } +
+            requests.map { request -> suspend { request.toSection(forceRefresh = forceRefresh, activeAddons = activeAddons) } } +
                 serverSearches.map { ref ->
                     suspend {
                         ServerCatalog.searchSection(ref, normalizedQuery).also { section ->
@@ -588,7 +588,10 @@ object SearchRepository {
         }
     }
 
-    private suspend fun SearchCatalogRequest.toSection(forceRefresh: Boolean): HomeCatalogSection {
+    private suspend fun SearchCatalogRequest.toSection(
+        forceRefresh: Boolean,
+        activeAddons: List<ManagedAddon> = emptyList(),
+    ): HomeCatalogSection {
         val manifest = requireNotNull(addon.manifest)
         val ageLimit = BestCineParentalControl.activeAgeLimit()
         val page = fetchCatalogPage(
@@ -602,8 +605,19 @@ object SearchRepository {
             it.ensureLoaded()
             it.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.SEARCH)
         }
+        val localizedItems = if (type == "movie" || type == "series") {
+            runCatching {
+                BestCineSearchEngine.localizeCatalogItemsToPtBr(
+                    items = page.items,
+                    type = type,
+                    addons = activeAddons.ifEmpty { listOf(addon) },
+                )
+            }.getOrDefault(page.items)
+        } else {
+            page.items
+        }
         val items = BestCineParentalControl.filterMetaPreviews(
-            items = page.items,
+            items = localizedItems,
             ageLimit = ageLimit,
             strictUnknownRating = ageLimit.maxAge <= 10,
         ).withCustomPosterUrls(posterPattern)

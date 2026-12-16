@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -215,8 +216,12 @@ fun ProfileSelectionScreen(
 
                 Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 48.dp))
 
+                val accountState by com.nuvio.app.bestcine.BestCineAccountRepository.state.collectAsState()
+                val maxProfiles = remember(accountState.session?.user?.plano) {
+                    ProfileRepository.maxProfilesForCurrentAccount()
+                }
                 val profiles = profileState.profiles
-                val items = profiles.size + if ((isEditMode || profiles.isEmpty()) && profiles.size < MAX_PROFILES) 1 else 0
+                val items = profiles.size + if ((isEditMode || profiles.isEmpty()) && profiles.size < maxProfiles) 1 else 0
 
                 if (isTabletLayout) {
                     Box(

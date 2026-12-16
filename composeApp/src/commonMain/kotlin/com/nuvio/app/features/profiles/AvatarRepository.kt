@@ -97,12 +97,7 @@ object AvatarRepository {
         }
     }
 
-    private fun isRemoteAvatarCatalogEnabled(): Boolean {
-        val auth = AuthRepository.state.value
-        return auth is AuthState.Authenticated &&
-            !auth.isAnonymous &&
-            AuthRepository.isNuvioBackendConfigured()
-    }
+    private fun isRemoteAvatarCatalogEnabled(): Boolean = false
 
     suspend fun fetchAvatars() {
         hydrateFromCacheIfNeeded()

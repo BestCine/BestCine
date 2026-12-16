@@ -73,9 +73,9 @@ private data class StoredProfilePayload(
 )
 
 /**
- * Payload enviado ao RPC `sync_push_profiles` da Conta Nuvio.
- * Mantém apenas colunas originais do schema Nuvio (sem campos exclusivos do BestCine
- * como Controle Parental, preservados localmente, e com `uses_primary_plugins = false`).
+ * Payload enviado ao RPC `sync_push_profiles` do Sync Nativo BestCine.
+ * Inclui Controle Parental (`parental_control_enabled`, `parental_max_age`) para sincronizar
+ * perfis infantis automaticamente entre PC, Celular e BestCine TV, mantendo `uses_primary_plugins = false`.
  */
 @Serializable
 internal data class RemoteProfilePushPayload(
@@ -88,6 +88,8 @@ internal data class RemoteProfilePushPayload(
     @kotlinx.serialization.SerialName("avatar_url") val avatarUrl: String? = null,
     @kotlinx.serialization.SerialName("profile_background_id") val profileBackgroundId: String? = null,
     @kotlinx.serialization.SerialName("profile_background_url") val profileBackgroundUrl: String? = null,
+    @kotlinx.serialization.SerialName("parental_control_enabled") val parentalControlEnabled: Boolean = false,
+    @kotlinx.serialization.SerialName("parental_max_age") val parentalMaxAge: Int = 18,
 )
 
 object ProfileRepository {
@@ -174,7 +176,6 @@ object ProfileRepository {
      * personalizacoes feitas pelo usuario e sem tocar nos perfis secundarios).
      */
     fun syncPrimaryProfileFromBestCineAccount(accountName: String?, accountAvatarUrl: String?) {
-        if (isCloudProfileSyncEnabled() && _state.value.profiles.isNotEmpty()) return
         val cleanName = accountName?.trim()
             ?.takeIf { it.isNotBlank() && !it.equals("Conta BestCine", ignoreCase = true) }
             ?.take(24)
@@ -208,36 +209,25 @@ object ProfileRepository {
         }
 
         val currentProfiles = _state.value.profiles
-        val primaryPos = currentProfiles.indexOfFirst { it.profileIndex == 1 }
-        if (primaryPos < 0) return
-
-        val primary = currentProfiles[primaryPos]
-        val isDefaultName = primary.name.isBlank() ||
-            primary.name.equals("Principal", ignoreCase = true) ||
-            primary.name.equals("Conta BestCine", ignoreCase = true) ||
-            primary.name.equals("Profile 1", ignoreCase = true)
-        val hasNoAvatar = primary.avatarUrl.isNullOrBlank() && primary.avatarId.isNullOrBlank()
-
-        val updatedName = if (cleanName != null && isDefaultName) cleanName else primary.name
-        val updatedAvatarUrl = if (cleanAvatar != null && hasNoAvatar) cleanAvatar else primary.avatarUrl
-
-        if (updatedName == primary.name && updatedAvatarUrl == primary.avatarUrl) return
+        val primary = currentProfiles.firstOrNull { it.profileIndex == 1 } ?: return
+        val hasValidBestCineAvatar = primary.avatarId?.let { id ->
+            BestCineAvatars.catalog.any { it.id == id }
+        } == true
+        val hasValidAvatarUrl = normalizedAvatarUrl(primary.avatarUrl) != null
+        val shouldApplyAvatar = cleanAvatar != null && !hasValidAvatarUrl && !hasValidBestCineAvatar
+        val shouldApplyName = !isCloudProfileSyncEnabled() && cleanName != null &&
+            (primary.name.isBlank() || primary.name.equals("Principal", ignoreCase = true) || primary.name.equals("Profile 1", ignoreCase = true))
+        if (!shouldApplyAvatar && !shouldApplyName) return
 
         val updatedPrimary = primary.copy(
-            name = updatedName,
-            avatarUrl = updatedAvatarUrl,
+            name = if (shouldApplyName) cleanName!! else primary.name,
+            avatarId = if (shouldApplyAvatar) null else primary.avatarId,
+            avatarUrl = if (shouldApplyAvatar) cleanAvatar else primary.avatarUrl,
         )
-        val updatedProfiles = currentProfiles.toMutableList().apply {
-            this[primaryPos] = updatedPrimary
-        }
-        val updatedActive = if (_state.value.activeProfile?.profileIndex == 1) {
-            updatedPrimary
-        } else {
-            _state.value.activeProfile
-        }
+        val updatedProfiles = currentProfiles.map { if (it.profileIndex == 1) updatedPrimary else it }
         _state.value = _state.value.copy(
             profiles = updatedProfiles,
-            activeProfile = updatedActive,
+            activeProfile = if (_state.value.activeProfile?.profileIndex == 1) updatedPrimary else _state.value.activeProfile,
         )
         persist()
     }
@@ -255,23 +245,47 @@ object ProfileRepository {
             AuthRepository.isNuvioBackendConfigured()
     }
 
+    private fun resolveEffectiveProfileAvatar(profile: NuvioProfile): NuvioProfile {
+        val validUrl = normalizedAvatarUrl(profile.avatarUrl)
+        if (validUrl != null) {
+            return if (validUrl != profile.avatarUrl) profile.copy(avatarUrl = validUrl) else profile
+        }
+        val rawId = profile.avatarId?.trim()?.takeIf { it.isNotEmpty() }
+        val isBestCineAvatar = rawId != null && BestCineAvatars.catalog.any { it.id == rawId }
+        if (isBestCineAvatar) return profile
+
+        val googleAvatar = if (profile.profileIndex == 1) {
+            normalizedAvatarUrl(BestCineAccountRepository.state.value.session?.user?.avatar)
+        } else {
+            null
+        }
+        return if (googleAvatar != null || rawId != null) {
+            profile.copy(
+                avatarId = null,
+                avatarUrl = googleAvatar,
+            )
+        } else {
+            profile
+        }
+    }
+
     internal fun mergeRemoteProfilesPreservingLocalParental(
         remoteProfiles: List<NuvioProfile>,
         localProfiles: List<NuvioProfile>,
     ): List<NuvioProfile> {
-        val localByIndex = localProfiles.associateBy { it.profileIndex }
         return remoteProfiles.map { remote ->
-            val local = localByIndex[remote.profileIndex]
-            val safeParentalEnabled = remote.profileIndex > 1 && (local?.parentalControlEnabled == true)
+            val safeParentalEnabled = remote.profileIndex > 1 && remote.parentalControlEnabled
             val safeParentalMaxAge = if (safeParentalEnabled) {
-                (local?.parentalMaxAge ?: 12).coerceIn(0, 16)
+                remote.parentalMaxAge.coerceIn(0, 16)
             } else {
                 18
             }
-            remote.copy(
-                usesPrimaryPlugins = false,
-                parentalControlEnabled = safeParentalEnabled,
-                parentalMaxAge = safeParentalMaxAge,
+            resolveEffectiveProfileAvatar(
+                remote.copy(
+                    usesPrimaryPlugins = false,
+                    parentalControlEnabled = safeParentalEnabled,
+                    parentalMaxAge = safeParentalMaxAge,
+                ),
             )
         }.sortedBy { it.profileIndex }
     }
@@ -290,7 +304,6 @@ object ProfileRepository {
             return@withLock
         }
         try {
-            SupabaseProvider.client.auth.awaitInitialization()
             val result = SupabaseProvider.client.postgrest.rpc("sync_pull_profiles")
             val remoteProfiles = result.decodeList<NuvioProfile>()
             if (remoteProfiles.isEmpty()) {
@@ -394,6 +407,8 @@ object ProfileRepository {
         val safeAvatarId = if (isBestCineLocalAvatar) null else rawAvatarId
         val safeAvatarUrl = normalizedAvatarUrl(p.avatarUrl)
             ?: if (isBestCineLocalAvatar) normalizedAvatarUrl(bestCineAvatar?.storagePath) else null
+        val safeParentalEnabled = p.profileIndex > 1 && p.parentalControlEnabled
+        val safeParentalMaxAge = if (safeParentalEnabled) p.parentalMaxAge.coerceIn(0, 16) else 18
         return RemoteProfilePushPayload(
             profileIndex = p.profileIndex,
             name = p.name,
@@ -404,7 +419,40 @@ object ProfileRepository {
             avatarUrl = safeAvatarUrl,
             profileBackgroundId = p.profileBackgroundId?.trim()?.takeIf { it.isNotEmpty() },
             profileBackgroundUrl = normalizedAvatarUrl(p.profileBackgroundUrl),
+            parentalControlEnabled = safeParentalEnabled,
+            parentalMaxAge = safeParentalMaxAge,
         )
+    }
+
+    internal suspend fun pushProfilesNow() {
+        val current = _state.value.profiles
+        if (current.isEmpty() || !isCloudProfileSyncEnabled()) return
+        val payloads = current.map { profile ->
+            ProfilePushPayload(
+                profileIndex = profile.profileIndex,
+                name = profile.name,
+                avatarColorHex = profile.avatarColorHex,
+                avatarId = profile.avatarId,
+                avatarUrl = profile.avatarUrl,
+                profileBackgroundId = profile.profileBackgroundId,
+                profileBackgroundUrl = profile.profileBackgroundUrl,
+                usesPrimaryAddons = profile.usesPrimaryAddons,
+                usesPrimaryPlugins = false,
+                parentalControlEnabled = profile.parentalControlEnabled,
+                parentalMaxAge = profile.parentalMaxAge,
+            )
+        }
+        runCatching {
+            val remotePayloads = payloads.map(::toRemoteProfilePushPayload)
+            val params = buildJsonObject {
+                put("p_client_max_profiles", MAX_PROFILES)
+                put("p_profiles", json.encodeToJsonElement(remotePayloads))
+                putSyncOriginClientId()
+            }
+            SupabaseProvider.client.postgrest.rpc("sync_push_profiles", params)
+        }.onFailure { e ->
+            log.w(e) { "Failed to seed local profiles during BestCine Sync bootstrap" }
+        }
     }
 
     suspend fun pushProfiles(profiles: List<ProfilePushPayload>) {
@@ -415,7 +463,6 @@ object ProfileRepository {
             return
         }
         try {
-            SupabaseProvider.client.auth.awaitInitialization()
             val remotePayloads = profiles.map(::toRemoteProfilePushPayload)
             val params = buildJsonObject {
                 put("p_client_max_profiles", MAX_PROFILES)
@@ -430,6 +477,12 @@ object ProfileRepository {
         }
     }
 
+    fun maxProfilesForCurrentAccount(): Int {
+        val session = BestCineAccountRepository.state.value.session ?: return MAX_PROFILES
+        val plano = session.user.plano.trim().lowercase()
+        return if (plano == "apoiador") MAX_PROFILES else 3
+    }
+
     suspend fun createProfile(
         name: String,
         avatarColorHex: String,
@@ -440,6 +493,8 @@ object ProfileRepository {
         parentalMaxAge: Int = 18,
     ) {
         val existing = _state.value.profiles
+        val maxAllowed = maxProfilesForCurrentAccount()
+        if (existing.size >= maxAllowed) return
         val nextIndex = ((1..MAX_PROFILES).toSet() - existing.map { it.profileIndex }.toSet()).minOrNull() ?: return
         val safeParentalEnabled = nextIndex > 1 && parentalControlEnabled
         val safeParentalMaxAge = if (safeParentalEnabled) parentalMaxAge.coerceIn(0, 16) else 18
@@ -530,6 +585,10 @@ object ProfileRepository {
             val remaining = _state.value.profiles.filter { it.profileIndex != profileIndex }
             ProfilePinCacheStorage.removePayload(profileIndex)
             ServerRepository.removeProfile(profileIndex)
+            if (profileIndex > 1) {
+                runCatching { com.nuvio.app.bestcine.BestCinePlatformStorage.saveTvFavoriteChannelIds(profileIndex, emptySet()) }
+                runCatching { com.nuvio.app.bestcine.BestCinePlatformStorage.saveTvRecentChannelKeys(profileIndex, emptyList()) }
+            }
             _state.value = _state.value.copy(
                 profiles = remaining,
                 activeProfile = if (_state.value.activeProfile?.profileIndex == profileIndex) remaining.firstOrNull() else _state.value.activeProfile,
@@ -547,6 +606,10 @@ object ProfileRepository {
             }
             SupabaseProvider.client.postgrest.rpc("sync_delete_profile_data", params)
             ServerRepository.removeProfile(profileIndex)
+            if (profileIndex > 1) {
+                runCatching { com.nuvio.app.bestcine.BestCinePlatformStorage.saveTvFavoriteChannelIds(profileIndex, emptySet()) }
+                runCatching { com.nuvio.app.bestcine.BestCinePlatformStorage.saveTvRecentChannelKeys(profileIndex, emptyList()) }
+            }
             pullProfiles()
         } catch (e: Throwable) {
             if (AuthRepository.signOutIfSessionInvalid(e, "Profile delete")) return
@@ -687,24 +750,26 @@ object ProfileRepository {
             val prev = existingByIndex[p.profileIndex]
             val safeParentalEnabled = p.profileIndex > 1 && p.parentalControlEnabled
             val safeParentalMaxAge = if (safeParentalEnabled) p.parentalMaxAge.coerceIn(0, 16) else 18
-            NuvioProfile(
-                id = prev?.id?.ifBlank { "local_profile_${p.profileIndex}" } ?: "local_profile_${p.profileIndex}",
-                userId = uid,
-                profileIndex = p.profileIndex,
-                name = p.name,
-                avatarColorHex = p.avatarColorHex,
-                avatarId = p.avatarId,
-                avatarUrl = p.avatarUrl,
-                profileBackgroundId = p.profileBackgroundId,
-                profileBackgroundUrl = p.profileBackgroundUrl,
-                usesPrimaryAddons = p.usesPrimaryAddons,
-                usesPrimaryPlugins = p.usesPrimaryPlugins,
-                pinEnabled = prev?.pinEnabled == true,
-                pinLockedUntil = prev?.pinLockedUntil,
-                parentalControlEnabled = safeParentalEnabled,
-                parentalMaxAge = safeParentalMaxAge,
-                createdAt = prev?.createdAt.orEmpty(),
-                updatedAt = prev?.updatedAt.orEmpty(),
+            resolveEffectiveProfileAvatar(
+                NuvioProfile(
+                    id = prev?.id?.ifBlank { "local_profile_${p.profileIndex}" } ?: "local_profile_${p.profileIndex}",
+                    userId = uid,
+                    profileIndex = p.profileIndex,
+                    name = p.name,
+                    avatarColorHex = p.avatarColorHex,
+                    avatarId = p.avatarId,
+                    avatarUrl = p.avatarUrl,
+                    profileBackgroundId = p.profileBackgroundId,
+                    profileBackgroundUrl = p.profileBackgroundUrl,
+                    usesPrimaryAddons = p.usesPrimaryAddons,
+                    usesPrimaryPlugins = p.usesPrimaryPlugins,
+                    pinEnabled = prev?.pinEnabled == true,
+                    pinLockedUntil = prev?.pinLockedUntil,
+                    parentalControlEnabled = safeParentalEnabled,
+                    parentalMaxAge = safeParentalMaxAge,
+                    createdAt = prev?.createdAt.orEmpty(),
+                    updatedAt = prev?.updatedAt.orEmpty(),
+                ),
             )
         }.sortedBy { it.profileIndex }
         val previousActive = _state.value.activeProfile
@@ -741,7 +806,7 @@ object ProfileRepository {
     }
 
     private fun applyStoredPayload(stored: StoredProfilePayload) {
-        val profiles = stored.profiles.sortedBy { it.profileIndex }
+        val profiles = stored.profiles.map(::resolveEffectiveProfileAvatar).sortedBy { it.profileIndex }
         activeProfileIndex = stored.activeProfileIndex
         _state.value = ProfileState(
             profiles = profiles,

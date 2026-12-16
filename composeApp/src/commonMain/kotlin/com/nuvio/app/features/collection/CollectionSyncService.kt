@@ -106,6 +106,10 @@ object CollectionSyncService {
         }
     }
 
+    internal suspend fun pushToServer(profileId: Int) {
+        pushToRemote(profileId)
+    }
+
     private suspend fun pushToRemote(profileId: Int) {
         runCatching {
             if (ProfileRepository.activeProfileId != profileId) return@runCatching

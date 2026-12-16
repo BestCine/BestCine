@@ -46,22 +46,7 @@ object ProfileBackgroundRepository {
 
     fun ensureLoaded() {
         hydrateFromCacheIfNeeded()
-        if (remoteLoaded || loadJob?.isActive == true) return
-        loadJob = scope.launch {
-            try {
-                val items = SupabaseProvider.client.postgrest
-                    .rpc("get_member_profile_background_catalog")
-                    .decodeList<SupabaseProfileBackgroundCatalogItem>()
-                remoteCatalog = items
-                publishMetadata(items)
-                saveCachedCatalog(items)
-                remoteLoaded = true
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                log.w(error) { "Unable to load supporter profile backgrounds" }
-            }
-        }
+        remoteLoaded = true
     }
 
     fun loadSelectedAndPreload(id: String, portrait: Boolean) {

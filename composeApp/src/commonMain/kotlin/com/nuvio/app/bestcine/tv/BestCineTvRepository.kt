@@ -67,6 +67,8 @@ object BestCineTvRepository {
     private data class TvFavoritesPostRequestDto(
         val favorites: List<String>,
         val mode: String = "replace",
+        @kotlinx.serialization.SerialName("profile_id")
+        val profileId: Int = 1,
     )
 
     @Serializable
@@ -81,6 +83,8 @@ object BestCineTvRepository {
     private data class TvRecentsPostRequestDto(
         val recents: List<String>,
         val mode: String = "prepend",
+        @kotlinx.serialization.SerialName("profile_id")
+        val profileId: Int = 1,
     )
 
     internal data class CloudFavoriteReconcileResult(
@@ -256,16 +260,29 @@ object BestCineTvRepository {
     private data class CachedEpg(val details: BestCineTvEpgDetails, val fetchedAtMs: Long)
     private val epgCache = mutableMapOf<String, CachedEpg>()
     private var allRawChannels: List<BestCineTvChannel> = emptyList()
-    private var favoritesLoaded = false
+    private var favoritesLoadedProfileId: Int? = null
     private var persistedFavoriteKeys: Set<String> = emptySet()
     private var recentsLoadedProfileId: Int? = null
     private var persistedRecentKeys: List<String> = emptyList()
 
     fun onProfileChanged() {
         closeEmbeddedPlayer()
+        pushFavoritesJob?.cancel()
+        pushFavoritesJob = null
+        pushRecentsJob?.cancel()
+        pushRecentsJob = null
+        favoritesLoadedProfileId = null
         recentsLoadedProfileId = null
-        if (allRawChannels.isEmpty()) return
-        publishFilteredChannels(allRawChannels)
+        syncedFavoritesToken = null
+        syncedRecentsToken = null
+        lastRecentsSyncAtMs = 0L
+        if (allRawChannels.isNotEmpty()) {
+            publishFilteredChannels(allRawChannels)
+        }
+        syncScope.launch {
+            syncFavoritesFromCloud(force = true)
+            syncRecentsFromCloud(force = true)
+        }
     }
 
     fun onAccountSessionChanged(syncNow: Boolean = false) {
@@ -288,10 +305,12 @@ object BestCineTvRepository {
         val session = BestCineAccountRepository.state.value.session ?: return
         val token = session.user.tokenInstalacao.trim()
         if (!token.startsWith("bc_")) return
-        val alreadySynced = syncedFavoritesToken == token
+        val profileId = ProfileRepository.activeProfileId.coerceIn(1, 6)
+        val syncKey = "$token|p$profileId"
+        val alreadySynced = syncedFavoritesToken == syncKey
         if (!force && alreadySynced) return
 
-        val url = "${session.normalizedBaseUrl}/api/app/tv-favorites?token=${token.encodeURLQueryComponent()}"
+        val url = "${session.normalizedBaseUrl}/api/app/tv-favorites?token=${token.encodeURLQueryComponent()}&profile_id=$profileId"
         val response = runCatching {
             withContext(Dispatchers.Default) {
                 val raw = httpGetTextWithHeaders(
@@ -306,19 +325,20 @@ object BestCineTvRepository {
         }.getOrNull() ?: return
 
         if (!response.ok) return
+        if (ProfileRepository.activeProfileId.coerceIn(1, 6) != profileId) return
 
-        val localKeys = ensurePersistedFavoritesLoaded()
+        val localKeys = ensurePersistedFavoritesLoaded(profileId)
         val reconciled = reconcileCloudFavorites(
             localKeys = localKeys,
             remoteKeys = response.favorites,
             hasRemote = response.hasRemote,
             alreadySyncedForToken = alreadySynced,
         )
-        syncedFavoritesToken = token
+        syncedFavoritesToken = syncKey
 
         if (reconciled.mergedKeys != persistedFavoriteKeys) {
             persistedFavoriteKeys = reconciled.mergedKeys
-            runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(reconciled.mergedKeys) }
+            runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(profileId, reconciled.mergedKeys) }
             if (allRawChannels.isNotEmpty()) {
                 publishFilteredChannels(allRawChannels)
             }
@@ -333,12 +353,20 @@ object BestCineTvRepository {
         val session = BestCineAccountRepository.state.value.session ?: return
         val token = session.user.tokenInstalacao.trim()
         if (!token.startsWith("bc_")) return
+        val profileId = ProfileRepository.activeProfileId.coerceIn(1, 6)
+        val syncKey = "$token|p$profileId"
         val payloadList = canonicalFavoritesForCloud(persistedFavoriteKeys)
         pushFavoritesJob?.cancel()
         pushFavoritesJob = syncScope.launch {
             if (!immediate) delay(600L)
             val url = "${session.normalizedBaseUrl}/api/app/tv-favorites"
-            val body = json.encodeToString(TvFavoritesPostRequestDto(favorites = payloadList, mode = mode))
+            val body = json.encodeToString(
+                TvFavoritesPostRequestDto(
+                    favorites = payloadList,
+                    mode = mode,
+                    profileId = profileId,
+                ),
+            )
             runCatching {
                 httpPostJsonWithHeaders(
                     url = url,
@@ -349,7 +377,7 @@ object BestCineTvRepository {
                         "Cache-Control" to "no-store",
                     ),
                 )
-                syncedFavoritesToken = token
+                syncedFavoritesToken = syncKey
             }.onFailure { err ->
                 log.w(err) { "Falha silenciosa ao sincronizar favoritos de TV na nuvem" }
             }
@@ -360,11 +388,13 @@ object BestCineTvRepository {
         val session = BestCineAccountRepository.state.value.session ?: return
         val token = session.user.tokenInstalacao.trim()
         if (!token.startsWith("bc_")) return
-        val alreadySynced = syncedRecentsToken == token
+        val profileId = ProfileRepository.activeProfileId.coerceIn(1, 6)
+        val syncKey = "$token|p$profileId"
+        val alreadySynced = syncedRecentsToken == syncKey
         val nowMs = bestCineCurrentTimeMillis()
         if (!force && alreadySynced && (nowMs - lastRecentsSyncAtMs) < RECENTS_CLOUD_REFRESH_MS) return
 
-        val url = "${session.normalizedBaseUrl}/api/app/tv-recents?token=${token.encodeURLQueryComponent()}"
+        val url = "${session.normalizedBaseUrl}/api/app/tv-recents?token=${token.encodeURLQueryComponent()}&profile_id=$profileId"
         val response = runCatching {
             withContext(Dispatchers.Default) {
                 val raw = httpGetTextWithHeaders(
@@ -379,8 +409,8 @@ object BestCineTvRepository {
         }.getOrNull() ?: return
 
         if (!response.ok) return
+        if (ProfileRepository.activeProfileId.coerceIn(1, 6) != profileId) return
 
-        val profileId = ProfileRepository.activeProfileId
         val localKeys = ensurePersistedRecentsLoaded(profileId)
         val reconciled = reconcileCloudRecents(
             localKeys = localKeys,
@@ -388,7 +418,7 @@ object BestCineTvRepository {
             hasRemote = response.hasRemote,
             alreadySyncedForToken = alreadySynced,
         )
-        syncedRecentsToken = token
+        syncedRecentsToken = syncKey
         lastRecentsSyncAtMs = bestCineCurrentTimeMillis()
 
         if (reconciled.mergedKeys != persistedRecentKeys) {
@@ -416,13 +446,21 @@ object BestCineTvRepository {
         val session = BestCineAccountRepository.state.value.session ?: return
         val token = session.user.tokenInstalacao.trim()
         if (!token.startsWith("bc_")) return
+        val profileId = ProfileRepository.activeProfileId.coerceIn(1, 6)
+        val syncKey = "$token|p$profileId"
         val payloadList = canonicalRecentsForCloud(keys)
         if (payloadList.isEmpty() && mode != "replace") return
         pushRecentsJob?.cancel()
         pushRecentsJob = syncScope.launch {
             if (!immediate) delay(450L)
             val url = "${session.normalizedBaseUrl}/api/app/tv-recents"
-            val body = json.encodeToString(TvRecentsPostRequestDto(recents = payloadList, mode = mode))
+            val body = json.encodeToString(
+                TvRecentsPostRequestDto(
+                    recents = payloadList,
+                    mode = mode,
+                    profileId = profileId,
+                ),
+            )
             runCatching {
                 val raw = httpPostJsonWithHeaders(
                     url = url,
@@ -433,12 +471,11 @@ object BestCineTvRepository {
                         "Cache-Control" to "no-store",
                     ),
                 )
-                syncedRecentsToken = token
+                syncedRecentsToken = syncKey
                 lastRecentsSyncAtMs = bestCineCurrentTimeMillis()
                 val parsed = runCatching { json.decodeFromString<TvRecentsGetResponseDto>(raw) }.getOrNull()
-                if (parsed != null && parsed.ok) {
+                if (parsed != null && parsed.ok && ProfileRepository.activeProfileId.coerceIn(1, 6) == profileId) {
                     val serverRecents = canonicalRecentsForCloud(parsed.recents)
-                    val profileId = ProfileRepository.activeProfileId
                     if (serverRecents != persistedRecentKeys) {
                         persistedRecentKeys = serverRecents
                         runCatching { BestCinePlatformStorage.saveTvRecentChannelKeys(profileId, serverRecents) }
@@ -521,10 +558,11 @@ object BestCineTvRepository {
         return null
     }
 
-    private fun ensurePersistedFavoritesLoaded(): Set<String> {
-        if (!favoritesLoaded) {
-            favoritesLoaded = true
-            persistedFavoriteKeys = runCatching { BestCinePlatformStorage.loadTvFavoriteChannelIds() }
+    private fun ensurePersistedFavoritesLoaded(profileId: Int = ProfileRepository.activeProfileId): Set<String> {
+        val safeProfileId = profileId.coerceIn(1, 6)
+        if (favoritesLoadedProfileId != safeProfileId) {
+            favoritesLoadedProfileId = safeProfileId
+            persistedFavoriteKeys = runCatching { BestCinePlatformStorage.loadTvFavoriteChannelIds(safeProfileId) }
                 .getOrDefault(emptySet())
         }
         return persistedFavoriteKeys
@@ -537,7 +575,8 @@ object BestCineTvRepository {
      * mesmo quando os índices dos canais mudam no servidor ou após atualizações do app.
      */
     private fun resolveAndMigrateFavorites(channels: List<BestCineTvChannel>): Set<String> {
-        val loaded = ensurePersistedFavoritesLoaded()
+        val profileId = ProfileRepository.activeProfileId.coerceIn(1, 6)
+        val loaded = ensurePersistedFavoritesLoaded(profileId)
         if (channels.isEmpty() || loaded.isEmpty()) return emptySet()
 
         val updatedPersisted = loaded.toMutableSet()
@@ -585,7 +624,7 @@ object BestCineTvRepository {
 
         if (migrated) {
             persistedFavoriteKeys = updatedPersisted
-            runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(updatedPersisted) }
+            runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(profileId, updatedPersisted) }
             schedulePushFavoritesToCloud(mode = "merge")
         }
 
@@ -735,7 +774,8 @@ object BestCineTvRepository {
     fun toggleFavoriteChannel(channelId: String) {
         val cleanId = channelId.trim()
         if (cleanId.isEmpty()) return
-        val currentPersisted = ensurePersistedFavoritesLoaded().toMutableSet()
+        val profileId = ProfileRepository.activeProfileId.coerceIn(1, 6)
+        val currentPersisted = ensurePersistedFavoritesLoaded(profileId).toMutableSet()
         val channels = _uiState.value.channels
         val channel = channels.firstOrNull { it.id == cleanId }
 
@@ -757,7 +797,7 @@ object BestCineTvRepository {
         }
 
         persistedFavoriteKeys = currentPersisted
-        runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(currentPersisted) }
+        runCatching { BestCinePlatformStorage.saveTvFavoriteChannelIds(profileId, currentPersisted) }
         schedulePushFavoritesToCloud(mode = "replace")
 
         val resolvedIds = if (channels.isNotEmpty()) {

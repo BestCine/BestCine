@@ -711,6 +711,39 @@ object AddonRepository {
         activeRefreshJobs[manifestUrl] = refreshJob
     }
 
+    internal suspend fun ensureExternalAddonsSeededIfRemoteEmpty(profileId: Int) {
+        val authState = AuthRepository.state.value
+        if (authState !is AuthState.Authenticated || authState.isAnonymous || !AuthRepository.isNuvioBackendConfigured()) {
+            return
+        }
+        val targetProfileId = resolveEffectiveProfileId(profileId)
+        val localExternal = _uiState.value.addons.filterNot { isBestCineOfficialAddonUrl(it.manifestUrl) }
+        if (localExternal.isEmpty()) return
+
+        syncMutex.withLock {
+            val remoteRows = runCatching {
+                fetchRemoteAddonRows(userId = authState.userId, profileId = targetProfileId)
+            }.getOrNull() ?: return@withLock
+            if (remoteRows.isNotEmpty()) return@withLock
+
+            val mergedItems = mergeRemoteAndLocalForSafePush(
+                remoteRows = emptyList(),
+                localExternalCatalogAddons = localExternal,
+                removedCanonicalKeys = emptySet(),
+                isBestCineUrl = ::isBestCineOfficialAddonUrl,
+            )
+            if (mergedItems.isEmpty()) return@withLock
+            runCatching {
+                val params = buildJsonObject {
+                    put("p_profile_id", targetProfileId)
+                    put("p_addons", json.encodeToJsonElement(mergedItems))
+                    putSyncOriginClientId()
+                }
+                SupabaseProvider.client.postgrest.rpc("sync_push_addons", params)
+            }
+        }
+    }
+
     private fun pushToServer() {
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous || !AuthRepository.isNuvioBackendConfigured()) {

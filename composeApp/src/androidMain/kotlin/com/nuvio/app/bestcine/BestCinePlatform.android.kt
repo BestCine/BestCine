@@ -81,20 +81,22 @@ internal actual object BestCinePlatformStorage {
     }
 
     @Volatile
-    private var fallbackMemoryTvFavorites: Set<String> = emptySet()
+    private var fallbackMemoryTvFavorites: Map<Int, Set<String>> = emptyMap()
 
-    actual fun loadTvFavoriteChannelIds(): Set<String> {
-        val raw = prefs()?.getString("tv_favorite_channel_ids", null) ?: return fallbackMemoryTvFavorites
+    actual fun loadTvFavoriteChannelIds(profileId: Int): Set<String> {
+        val key = if (profileId > 1) "tv_favorite_channel_ids_p$profileId" else "tv_favorite_channel_ids"
+        val raw = prefs()?.getString(key, null) ?: return fallbackMemoryTvFavorites[profileId].orEmpty()
         return raw.lineSequence()
             .map(String::trim)
             .filter { it.isNotEmpty() }
             .toSet()
     }
 
-    actual fun saveTvFavoriteChannelIds(ids: Set<String>) {
+    actual fun saveTvFavoriteChannelIds(profileId: Int, ids: Set<String>) {
+        val key = if (profileId > 1) "tv_favorite_channel_ids_p$profileId" else "tv_favorite_channel_ids"
         val cleaned = ids.map(String::trim).filter { it.isNotEmpty() }.toSet()
-        fallbackMemoryTvFavorites = cleaned
-        prefs()?.edit()?.putString("tv_favorite_channel_ids", cleaned.joinToString("\n"))?.apply()
+        fallbackMemoryTvFavorites = fallbackMemoryTvFavorites + (profileId to cleaned)
+        prefs()?.edit()?.putString(key, cleaned.joinToString("\n"))?.apply()
     }
 
     @Volatile

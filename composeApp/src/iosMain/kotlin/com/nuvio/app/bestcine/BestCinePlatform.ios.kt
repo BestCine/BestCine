@@ -75,17 +75,19 @@ internal actual object BestCinePlatformStorage {
         defaults.removeObjectForKey(IOS_KEY_SESSION_JSON)
     }
 
-    actual fun loadTvFavoriteChannelIds(): Set<String> {
-        val raw = defaults.stringForKey(IOS_KEY_TV_FAVORITES).orEmpty()
+    actual fun loadTvFavoriteChannelIds(profileId: Int): Set<String> {
+        val key = if (profileId > 1) "${IOS_KEY_TV_FAVORITES}_p$profileId" else IOS_KEY_TV_FAVORITES
+        val raw = defaults.stringForKey(key).orEmpty()
         return raw.lineSequence()
             .map(String::trim)
             .filter { it.isNotEmpty() }
             .toSet()
     }
 
-    actual fun saveTvFavoriteChannelIds(ids: Set<String>) {
+    actual fun saveTvFavoriteChannelIds(profileId: Int, ids: Set<String>) {
+        val key = if (profileId > 1) "${IOS_KEY_TV_FAVORITES}_p$profileId" else IOS_KEY_TV_FAVORITES
         val cleaned = ids.map(String::trim).filter { it.isNotEmpty() }.toSet()
-        defaults.setObject(cleaned.joinToString("\n"), forKey = IOS_KEY_TV_FAVORITES)
+        defaults.setObject(cleaned.joinToString("\n"), forKey = key)
     }
 
     actual fun loadTvRecentChannelKeys(profileId: Int): List<String> {

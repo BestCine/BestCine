@@ -4,8 +4,8 @@ internal expect object BestCinePlatformStorage {
     fun loadSessionJson(): String?
     fun saveSessionJson(payload: String)
     fun clearSession()
-    fun loadTvFavoriteChannelIds(): Set<String>
-    fun saveTvFavoriteChannelIds(ids: Set<String>)
+    fun loadTvFavoriteChannelIds(profileId: Int = 1): Set<String>
+    fun saveTvFavoriteChannelIds(profileId: Int = 1, ids: Set<String>)
     fun loadTvRecentChannelKeys(profileId: Int): List<String>
     fun saveTvRecentChannelKeys(profileId: Int, keys: List<String>)
 }

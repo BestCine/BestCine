@@ -361,6 +361,13 @@ internal class LibraryLocalState {
         }
     }
 
+    fun resetDeltaState(): LibraryLocalSnapshot = synchronized(lock) {
+        deltaCursorEventId = 0L
+        deltaInitialized = false
+        revision += 1L
+        snapshotLocked()
+    }
+
     private fun tokenLocked(): LibraryProfileToken =
         LibraryProfileToken(
             profileId = currentProfileId,

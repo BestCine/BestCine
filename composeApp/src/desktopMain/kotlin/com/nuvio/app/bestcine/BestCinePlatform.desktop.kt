@@ -40,17 +40,19 @@ internal actual object BestCinePlatformStorage {
         store.remove(KEY_SESSION_JSON)
     }
 
-    actual fun loadTvFavoriteChannelIds(): Set<String> {
-        val raw = store.getString("tv_favorite_channel_ids").orEmpty()
+    actual fun loadTvFavoriteChannelIds(profileId: Int): Set<String> {
+        val key = if (profileId > 1) "tv_favorite_channel_ids_p$profileId" else "tv_favorite_channel_ids"
+        val raw = store.getString(key).orEmpty()
         return raw.lineSequence()
             .map(String::trim)
             .filter { it.isNotEmpty() }
             .toSet()
     }
 
-    actual fun saveTvFavoriteChannelIds(ids: Set<String>) {
+    actual fun saveTvFavoriteChannelIds(profileId: Int, ids: Set<String>) {
+        val key = if (profileId > 1) "tv_favorite_channel_ids_p$profileId" else "tv_favorite_channel_ids"
         val cleaned = ids.map(String::trim).filter { it.isNotEmpty() }.toSet()
-        store.putString("tv_favorite_channel_ids", cleaned.joinToString("\n"))
+        store.putString(key, cleaned.joinToString("\n"))
     }
 
     actual fun loadTvRecentChannelKeys(profileId: Int): List<String> {

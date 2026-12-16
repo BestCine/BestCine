@@ -32,32 +32,9 @@ object DeviceSessionRegistration {
     private var lastRegistration: TimeMark? = null
 
     suspend fun registerIfAuthenticated(force: Boolean = false): Boolean {
+        // BestCine Sync nativo não utiliza registro de sessão Supabase; evita requisição extra no boot
         val authState = AuthRepository.state.value as? AuthState.Authenticated ?: return false
-        if (authState.isAnonymous) return false
-
-        return registrationMutex.withLock {
-            if (!force && lastRegistration?.elapsedNow()?.let { it < REGISTRATION_INTERVAL } == true) {
-                return@withLock true
-            }
-
-            val metadata = currentDeviceClientMetadata()
-            val params = buildDeviceRegistrationParams(
-                installationId = SyncClientIdentity.currentClientId(),
-                clientVersion = AppVersionConfig.VERSION_NAME,
-                metadata = metadata,
-            )
-
-            try {
-                SupabaseProvider.client.postgrest.rpc("register_current_device", params)
-                lastRegistration = TimeSource.Monotonic.markNow()
-                true
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                log.w(error) { "Device session registration failed" }
-                false
-            }
-        }
+        return !authState.isAnonymous
     }
 }
 

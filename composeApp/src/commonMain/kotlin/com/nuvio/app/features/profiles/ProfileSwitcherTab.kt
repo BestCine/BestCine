@@ -410,7 +410,8 @@ fun SidebarProfileSwitcherStack(
                     )
                 }
 
-                if (profiles.size < MAX_PROFILES) {
+                val maxProfiles = ProfileRepository.maxProfilesForCurrentAccount()
+                if (profiles.size < maxProfiles) {
                     SidebarAddProfileRow(
                         onClick = {
                             if (BestCineParentalControl.requiresGuardianPinForProfileAction(isManagingProfiles = true)) {
@@ -931,7 +932,8 @@ fun NativeProfileSwitcherPopup(
                                     )
                                 }
 
-                                if (profiles.size < MAX_PROFILES) {
+                                val maxProfiles = ProfileRepository.maxProfilesForCurrentAccount()
+                                if (profiles.size < maxProfiles) {
                                     PopupAddProfileBubble(
                                         delayMs = profiles.size * 50,
                                         onClick = {

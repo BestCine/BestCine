@@ -240,8 +240,8 @@ class BestCineParentalControlTest {
                 name = "Lucas Kids",
                 usesPrimaryAddons = true,
                 usesPrimaryPlugins = true,
-                parentalControlEnabled = false,
-                parentalMaxAge = 18,
+                parentalControlEnabled = true,
+                parentalMaxAge = 10,
             ),
             NuvioProfile(
                 profileIndex = 3,
@@ -296,6 +296,8 @@ class BestCineParentalControlTest {
             remoteLocal.avatarUrl,
         )
         assertFalse(remoteLocal.usesPrimaryPlugins)
+        assertTrue(remoteLocal.parentalControlEnabled)
+        assertEquals(10, remoteLocal.parentalMaxAge)
 
         val nuvioNativePayload = com.nuvio.app.features.profiles.ProfilePushPayload(
             profileIndex = 1,

@@ -275,6 +275,22 @@ object BestCineSearchEngine {
         }
     }
 
+    suspend fun localizeCatalogItemsToPtBr(
+        items: List<MetaPreview>,
+        type: String,
+        addons: List<ManagedAddon>,
+    ): List<MetaPreview> = withContext(Dispatchers.Default) {
+        if (items.isEmpty()) return@withContext emptyList()
+        val bestCineTransportUrl = resolveBestCineTransportUrl(addons)
+        val localById = collectLoadedBestCineItems().associateBy { "${it.type}:${it.id}" }
+        localizeItemsToPtBr(
+            items = items,
+            type = type,
+            bestCineTransportUrl = bestCineTransportUrl,
+            localById = localById,
+        )
+    }
+
     private suspend fun localizeItemsToPtBr(
         items: List<MetaPreview>,
         type: String,

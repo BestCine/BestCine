@@ -52,7 +52,7 @@ private const val WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT = 64
 private const val WATCH_PROGRESS_METADATA_FETCH_ATTEMPTS = 3
 private const val WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS = 3
 private const val WATCH_PROGRESS_METADATA_RETRY_BASE_DELAY_MS = 750L
-private const val WATCH_PROGRESS_DELTA_PAGE_SIZE = 900
+private const val WATCH_PROGRESS_DELTA_PAGE_SIZE = 500
 private const val WATCH_PROGRESS_DELTA_OPERATION_UPSERT = "upsert"
 private const val WATCH_PROGRESS_DELTA_OPERATION_DELETE = "delete"
 private const val WATCH_PROGRESS_REMOTE_WRITE_DEDUP_WINDOW_MS = 5_000L
@@ -1816,6 +1816,19 @@ object WatchProgressRepository {
     private fun AddonManifest.hasMetaResource(): Boolean =
         resources.any { resource -> resource.name == "meta" }
 
+    internal fun exportLocalEntriesForBootstrap(profileId: Int): List<WatchProgressEntry> {
+        if (ProfileRepository.activeProfileId != profileId) return emptyList()
+        ensureLoaded()
+        return localEntriesSnapshot()
+    }
+
+    internal fun resetDeltaCursorForAccountMigration(profileId: Int) {
+        if (ProfileRepository.activeProfileId != profileId) return
+        ensureLoaded()
+        deltaCursorEventId = 0L
+        deltaInitialized = false
+        persist()
+    }
 }
 
 internal fun projectWatchProgressUiState(
