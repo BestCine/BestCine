@@ -8,14 +8,20 @@ on:
         required: true
         type: string
       targets:
-        description: "Alvos a compilar (all, desktop-and-android ou ios-only)"
+        description: "Alvos a compilar (all, desktop-and-android, ios-only ou macos-arm64-only)"
         required: false
         type: choice
         options:
           - all
           - desktop-and-android
           - ios-only
+          - macos-arm64-only
         default: all
+      reuse_run_id:
+        description: "Opcional: ID de run anterior para reaproveitar artefatos ja compilados na publicacao"
+        required: false
+        type: string
+        default: ""
       publish_release:
         description: "Publicar GitHub Release automaticamente ao finalizar"
         required: false
@@ -24,6 +30,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-bestcine-${{ github.ref }}-${{ inputs.targets || 'all' }}
@@ -243,7 +250,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-14
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
@@ -321,6 +328,88 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bestcine-macos-${{ matrix.arch }}
+          path: dist-macos/*.dmg
+          if-no-files-found: error
+
+  macos-arm64-only:
+    name: macOS arm64 (.dmg) [isolado]
+    if: inputs.targets == 'macos-arm64-only'
+    runs-on: macos-14
+    timeout-minutes: 45
+    env:
+      MACOS_ARCH: arm64
+      TAG_INPUT: ${{ inputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Baixar runtime macOS (Git LFS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs pull --include="composeApp/src/desktopMain/native/macos/runtime/arm64/**" --exclude=""
+          size="$(wc -c < "composeApp/src/desktopMain/native/macos/runtime/arm64/libmpv.2.dylib")"
+          echo "libmpv.2.dylib (arm64) size: ${size} bytes"
+          (( size > 1000000 ))
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compilar BestCine macOS arm64 (.dmg)
+        shell: bash
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          TRAKT_REDIRECT_URI: ${{ secrets.TRAKT_REDIRECT_URI }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_REDIRECT_URI: ${{ secrets.SIMKL_REDIRECT_URI }}
+          SIMKL_APP_NAME: ${{ secrets.SIMKL_APP_NAME }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          NUVIO_DISCORD_CLIENT_ID: ${{ secrets.NUVIO_DISCORD_CLIENT_ID }}
+          PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
+          INTRODB_API_URL: ${{ secrets.INTRODB_API_URL }}
+          IMDB_RATINGS_API_BASE_URL: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
+          IMDB_TAPFRAME_API_BASE_URL: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
+          BESTCINE_CLIENT_SECRET: ${{ secrets.BESTCINE_CLIENT_SECRET }}
+          BESTCINE_SERVER_URL: ${{ secrets.BESTCINE_SERVER_URL }}
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f local.properties' EXIT
+          {
+            for k in TMDB_API_KEY TRAKT_CLIENT_ID TRAKT_CLIENT_SECRET TRAKT_REDIRECT_URI \
+                     SIMKL_CLIENT_ID SIMKL_REDIRECT_URI SIMKL_APP_NAME MDBLIST_CLIENT_ID \
+                     NUVIO_DISCORD_CLIENT_ID PREMIUMIZE_CLIENT_ID INTRODB_API_URL \
+                     IMDB_RATINGS_API_BASE_URL IMDB_TAPFRAME_API_BASE_URL BESTCINE_CLIENT_SECRET BESTCINE_SERVER_URL \
+                     NUVIO_SUPABASE_URL NUVIO_SUPABASE_ANON_KEY; do
+              v="${!k:-}"
+              if [[ -n "$v" ]]; then echo "$k=$v"; fi
+            done
+          } > local.properties
+
+          VER="${TAG_INPUT#v}"
+          ./gradlew :composeApp:packageReleaseDmg \
+            "-Pnuvio.desktop.versionName=${VER}" \
+            "-Pnuvio.macos.arch=arm64" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace
+
+          mkdir -p dist-macos
+          cp "composeApp/build/compose/release-dmgs/BestCine-macOS-arm64-${VER}.dmg" dist-macos/
+          ls -lh dist-macos
+
+      - name: Upload artefato macOS arm64
+        uses: actions/upload-artifact@v4
+        with:
+          name: bestcine-macos-arm64
           path: dist-macos/*.dmg
           if-no-files-found: error
 
@@ -510,15 +599,25 @@ jobs:
   # ---------------------------------------------------------------------------
   publish:
     name: Publicar Release BestCine
-    needs: [windows, android, macos, linux, ios]
+    needs: [windows, android, macos, macos-arm64-only, linux, ios]
     if: >-
       inputs.publish_release && always() && (
         ((inputs.targets || 'all') == 'ios-only' && needs.ios.result == 'success') ||
+        ((inputs.targets || 'all') == 'macos-arm64-only' && needs.macos-arm64-only.result == 'success') ||
         (((inputs.targets || 'all') == 'all' || inputs.targets == 'desktop-and-android') && needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success')
       )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Reaproveitar artefatos de run anterior (quando informado)
+        if: inputs.reuse_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.reuse_run_id }}
+          path: release-assets
+          merge-multiple: true
 
       - name: Download de todos os artefatos
         uses: actions/download-artifact@v4
