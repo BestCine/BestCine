@@ -105,8 +105,16 @@ object ProfileRepository {
 
     private var activeProfileIndex: Int = 1
     private var loadedCacheForUserId: String? = null
+    private var cloudProfilesPulledForUserId: String? = null
 
     val activeProfileId: Int get() = activeProfileIndex
+
+    fun hasPulledCloudProfilesFor(userId: String): Boolean =
+        userId.isNotBlank() && cloudProfilesPulledForUserId == userId
+
+    fun resetCloudSyncSession() {
+        cloudProfilesPulledForUserId = null
+    }
 
     fun setRememberLastProfileEnabled(enabled: Boolean) {
         if (_state.value.rememberLastProfileEnabled == enabled) return
@@ -134,7 +142,15 @@ object ProfileRepository {
         }
 
         if (stored.userId != userId) {
-            // Preserva os perfis locais salvos no dispositivo mesmo se o ID de sessão local mudar
+            val isDifferentBestCineAccount = stored.userId.startsWith("bc_") &&
+                userId.startsWith("bc_") &&
+                stored.userId != userId
+            if (isDifferentBestCineAccount) {
+                cloudProfilesPulledForUserId = null
+                ensureDefaultLocalProfile(userId)
+                return
+            }
+            // Preserva os perfis locais salvos no dispositivo na migração de ID local/legado
             val migrated = stored.copy(userId = userId)
             applyStoredPayload(migrated)
             persist()
@@ -234,6 +250,7 @@ object ProfileRepository {
 
     fun clearInMemory() {
         loadedCacheForUserId = null
+        cloudProfilesPulledForUserId = null
         activeProfileIndex = 1
         _state.value = ProfileState()
     }
@@ -290,7 +307,19 @@ object ProfileRepository {
         }.sortedBy { it.profileIndex }
     }
 
+    suspend fun ensureCloudProfilesPulled(userId: String) {
+        if (hasPulledCloudProfilesFor(userId)) return
+        pullMutex.withLock {
+            if (hasPulledCloudProfilesFor(userId)) return@withLock
+            pullProfilesLocked()
+        }
+    }
+
     suspend fun pullProfiles() = pullMutex.withLock {
+        pullProfilesLocked()
+    }
+
+    private suspend fun pullProfilesLocked() {
         // Quando a Conta Nuvio NÃO está conectada, perfis permanecem 100% locais.
         // Quando conectada em Configurações -> Serviços -> Rastreamento, sincroniza perfis
         // preservando Controle Parental local e sem nunca liberar addons de stream/plugins.
@@ -301,20 +330,24 @@ object ProfileRepository {
             } else if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)
             }
-            return@withLock
+            return
         }
+        val currentUserId = (AuthRepository.state.value as? AuthState.Authenticated)?.userId
         try {
             val result = SupabaseProvider.client.postgrest.rpc("sync_pull_profiles")
             val remoteProfiles = result.decodeList<NuvioProfile>()
             if (remoteProfiles.isEmpty()) {
                 // Resposta vazia nunca apaga perfis locais existentes
                 if (_state.value.profiles.isEmpty()) {
-                    val uid = (AuthRepository.state.value as? AuthState.Authenticated)?.userId ?: "local"
+                    val uid = currentUserId ?: "local"
                     ensureDefaultLocalProfile(uid)
                 } else if (!_state.value.isLoaded) {
                     _state.value = _state.value.copy(isLoaded = true)
                 }
-                return@withLock
+                if (!currentUserId.isNullOrBlank()) {
+                    cloudProfilesPulledForUserId = currentUserId
+                }
+                return
             }
             val merged = mergeRemoteProfilesPreservingLocalParental(
                 remoteProfiles = remoteProfiles,
@@ -330,11 +363,14 @@ object ProfileRepository {
             if (resolvedActive != null) {
                 activeProfileIndex = resolvedActive.profileIndex
             }
+            if (!currentUserId.isNullOrBlank()) {
+                cloudProfilesPulledForUserId = currentUserId
+            }
             syncPinCache(merged)
             persist()
             scope.launch { AvatarRepository.fetchAvatars() }
         } catch (e: Throwable) {
-            if (AuthRepository.signOutIfSessionInvalid(e, "Profile pull")) return@withLock
+            if (AuthRepository.signOutIfSessionInvalid(e, "Profile pull")) return
             log.e(e) { "Failed to pull profiles" }
             if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)

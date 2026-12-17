@@ -24,6 +24,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.addressOf
@@ -754,15 +756,15 @@ private class IosDlnaHttpProxy private constructor(
                 configureSession {
                     requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData
                     URLCache = null
-                    timeoutIntervalForRequest = if (isLiveStream) 25.0 else 90.0
+                    timeoutIntervalForRequest = if (isLiveStream) 18.0 else 90.0
                     timeoutIntervalForResource = 60.0 * 60.0 * 12.0
                     allowsCellularAccess = true
                 }
             }
             install(HttpTimeout) {
                 requestTimeoutMillis = Long.MAX_VALUE
-                connectTimeoutMillis = 15_000L
-                socketTimeoutMillis = if (isLiveStream) 25_000L else 90_000L
+                connectTimeoutMillis = if (isLiveStream) 8_000L else 15_000L
+                socketTimeoutMillis = if (isLiveStream) 18_000L else 90_000L
             }
         }
     }
@@ -778,19 +780,32 @@ private class IosDlnaHttpProxy private constructor(
                 configureSession {
                     requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData
                     URLCache = null
-                    timeoutIntervalForRequest = 15.0
-                    timeoutIntervalForResource = 30.0
+                    timeoutIntervalForRequest = 10.0
+                    timeoutIntervalForResource = 20.0
                     allowsCellularAccess = true
                 }
             }
             install(HttpTimeout) {
-                requestTimeoutMillis = 20_000L
-                connectTimeoutMillis = 12_000L
-                socketTimeoutMillis = 15_000L
+                requestTimeoutMillis = 15_000L
+                connectTimeoutMillis = 8_000L
+                socketTimeoutMillis = 10_000L
             }
         }
     }
     private var acceptJob: Job? = null
+    private val writeLock = SynchronizedObject()
+
+    @Volatile
+    private var lastClientWriteAtMs: Long = 0L
+
+    @Volatile
+    private var activeLiveClientGen: Int = 0
+
+    @Volatile
+    private var liveHeadersReadyGen: Int = 0
+
+    @Volatile
+    private var liveClientFailedGen: Int = 0
 
     @Volatile
     private var running = true
@@ -898,7 +913,9 @@ private class IosDlnaHttpProxy private constructor(
             append("contentFeatures.dlna.org: $dlnaFeatures\r\n")
             append("Connection: close\r\n\r\n")
         }
-        return writeAll(clientFd, headerBlock.encodeToByteArray())
+        val ok = writeAll(clientFd, headerBlock.encodeToByteArray())
+        if (ok) liveHeadersReadyGen = activeLiveClientGen
+        return ok
     }
 
     private suspend fun handleVodHead(clientFd: Int, dlnaFeatures: String) {
@@ -1204,119 +1221,159 @@ private class IosDlnaHttpProxy private constructor(
      * - HLS/Pluto TV: loop externo resiliente + AES-128 + muxer vídeo+áudio separado + renovação de tokens + keepalive NULL!
      */
     private suspend fun handleLiveOrHlsAsTsStream(clientFd: Int, dlnaFeatures: String) {
-        val normalizer = BestCineMpegTsTools.MpegTsNormalizer()
-        var headersSent = false
-        var reconnects = 0
-        var lastErrorStatus = 502
+        val myGen = synchronized(writeLock) {
+            activeLiveClientGen += 1
+            activeLiveClientGen
+        }
+        fun isStillActiveClient(): Boolean =
+            running && activeLiveClientGen == myGen && liveClientFailedGen != myGen
 
-        while (running && reconnects < 30) {
-            var clientDisconnected = false
-            var wasHls = false
-            var streamedBytes = 0L
-
-            runCatching {
-                executeStreamWithRedirects(
-                    client = streamHttpClient,
-                    initialUrl = defaultUrl,
-                    rangeHeader = null,
-                    forceIdentityEncoding = false,
-                ) { resp, finalUrl ->
-                    val statusCode = resp.status.value
-                    if (statusCode !in 200..299) {
-                        lastErrorStatus = statusCode
-                        lastDiagnostic = "Live origem retornou HTTP $statusCode"
-                        if (!headersSent && reconnects >= 4) {
-                            writeAll(clientFd, "HTTP/1.1 $statusCode Bad Gateway\r\nConnection: close\r\n\r\n".encodeToByteArray())
-                            clientDisconnected = true
-                        }
-                        return@executeStreamWithRedirects
-                    }
-
-                    val upstreamMime = resp.headers["Content-Type"]?.lowercase().orEmpty()
-                    val channel = resp.bodyAsChannel()
-                    val probeBuf = ByteArray(4096)
-                    val probeRead = channel.readAvailable(probeBuf, 0, probeBuf.size).coerceAtLeast(0)
-                    val maybeHls = upstreamMime.contains("mpegurl") ||
-                        finalUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
-                        looksLikeM3u8Prefix(probeBuf, probeRead)
-                    val probeText = if (maybeHls && probeRead > 0) {
-                        probeBuf.decodeToString(0, probeRead).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-                    } else {
-                        ""
-                    }
-                    val isHls = probeText.startsWith("#EXTM3U") ||
-                        upstreamMime.contains("mpegurl") ||
-                        finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
-
-                    if (isHls) {
-                        wasHls = true
-                        lastDiagnostic = "Live HLS -> video/mp2t (muxed+normalizado)"
-                        val initialPlaylist = readRemainingText(probeBuf, probeRead, channel)
-                        val outcome = streamHlsAsMpegTs(
-                            initialText = initialPlaylist,
-                            initialUrl = finalUrl,
-                            clientFd = clientFd,
-                            dlnaFeatures = dlnaFeatures,
-                            normalizer = normalizer,
-                            alreadySentHeaders = headersSent,
-                        )
-                        headersSent = headersSent || outcome.headersSent
-                        clientDisconnected = outcome.clientDisconnected
-                        if (outcome.streamedAnySegment) {
-                            streamedBytes = 512 * 1024L
-                        }
-                        return@executeStreamWithRedirects
-                    }
-
-                    lastDiagnostic = "Live TS -> video/mp2t"
-                    if (!headersSent) {
-                        if (!writeLiveTsHeaders(clientFd, dlnaFeatures)) {
-                            clientDisconnected = true
-                            return@executeStreamWithRedirects
-                        }
-                        headersSent = true
-                    } else {
-                        normalizer.markDiscontinuity()
-                    }
-
-                    if (probeRead > 0) {
-                        val normalized = normalizer.normalizeBytes(probeBuf, probeRead)
-                        if (normalized.isNotEmpty() && !writeAll(clientFd, normalized)) {
-                            clientDisconnected = true
-                            return@executeStreamWithRedirects
-                        }
-                        streamedBytes += probeRead
-                    }
-
-                    val buffer = ByteArray(16 * 1024)
-                    while (running) {
-                        val read = channel.readAvailable(buffer, 0, buffer.size)
-                        if (read <= 0) break
-                        val normalized = normalizer.normalizeBytes(buffer, read)
-                        if (normalized.isNotEmpty() && !writeAll(clientFd, normalized)) {
-                            clientDisconnected = true
-                            return@executeStreamWithRedirects
-                        }
-                        streamedBytes += read
+        lastClientWriteAtMs = currentTimeMillisIos()
+        val keepaliveJob = scope.launch {
+            while (isStillActiveClient()) {
+                delay(500L)
+                if (!isStillActiveClient()) break
+                if (liveHeadersReadyGen == myGen && (currentTimeMillisIos() - lastClientWriteAtMs) >= 1_500L) {
+                    if (!writeAll(clientFd, BestCineMpegTsTools.NULL_PACKET, clientGen = myGen)) {
+                        liveClientFailedGen = myGen
+                        break
                     }
                 }
-            }.onFailure { ex ->
-                lastDiagnostic = "Live falha na origem: ${ex.message}"
             }
+        }
+        try {
+            val normalizer = BestCineMpegTsTools.MpegTsNormalizer()
+            var headersSent = false
+            var reconnects = 0
+            var lastErrorStatus = 502
 
-            if (clientDisconnected) return
-            if (!headersSent && reconnects >= 4) {
-                writeAll(clientFd, "HTTP/1.1 $lastErrorStatus Bad Gateway\r\nConnection: close\r\n\r\n".encodeToByteArray())
-                return
+            while (isStillActiveClient() && reconnects < 30) {
+                var clientDisconnected = false
+                var wasHls = false
+                var streamedBytes = 0L
+                var initialHlsData: Pair<String, String>? = null
+
+                runCatching {
+                    executeStreamWithRedirects(
+                        client = streamHttpClient,
+                        initialUrl = defaultUrl,
+                        rangeHeader = null,
+                        forceIdentityEncoding = false,
+                        forceCloseConnection = true,
+                    ) { resp, finalUrl ->
+                        val statusCode = resp.status.value
+                        if (statusCode !in 200..299) {
+                            lastErrorStatus = statusCode
+                            lastDiagnostic = "Live origem retornou HTTP $statusCode"
+                            if (!headersSent && reconnects >= 4) {
+                                writeAll(clientFd, "HTTP/1.1 $statusCode Bad Gateway\r\nConnection: close\r\n\r\n".encodeToByteArray(), clientGen = myGen)
+                                clientDisconnected = true
+                            }
+                            return@executeStreamWithRedirects
+                        }
+
+                        val upstreamMime = resp.headers["Content-Type"]?.lowercase().orEmpty()
+                        val channel = resp.bodyAsChannel()
+                        val probeBuf = ByteArray(4096)
+                        val probeRead = channel.readAvailable(probeBuf, 0, probeBuf.size).coerceAtLeast(0)
+                        val maybeHls = upstreamMime.contains("mpegurl") ||
+                            finalUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
+                            looksLikeM3u8Prefix(probeBuf, probeRead)
+                        val probeText = if (maybeHls && probeRead > 0) {
+                            probeBuf.decodeToString(0, probeRead).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                        } else {
+                            ""
+                        }
+                        val isHls = probeText.startsWith("#EXTM3U") ||
+                            upstreamMime.contains("mpegurl") ||
+                            finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
+
+                        if (isHls) {
+                            wasHls = true
+                            lastDiagnostic = "Live HLS -> video/mp2t (muxed+normalizado)"
+                            val initialPlaylist = readRemainingText(probeBuf, probeRead, channel)
+                            initialHlsData = finalUrl to initialPlaylist
+                            return@executeStreamWithRedirects
+                        }
+
+                        lastDiagnostic = "Live TS -> video/mp2t"
+                        if (!headersSent) {
+                            if (!writeLiveTsHeaders(clientFd, dlnaFeatures)) {
+                                clientDisconnected = true
+                                return@executeStreamWithRedirects
+                            }
+                            headersSent = true
+                        } else {
+                            normalizer.markDiscontinuity()
+                        }
+
+                        if (probeRead > 0) {
+                            val normalized = normalizer.normalizeBytes(probeBuf, probeRead)
+                            if (normalized.isNotEmpty() && !writeAll(clientFd, normalized, clientGen = myGen)) {
+                                clientDisconnected = true
+                                return@executeStreamWithRedirects
+                            }
+                            streamedBytes += probeRead
+                        }
+
+                        val buffer = ByteArray(16 * 1024)
+                        while (isStillActiveClient()) {
+                            val read = channel.readAvailable(buffer, 0, buffer.size)
+                            if (read <= 0) break
+                            val normalized = normalizer.normalizeBytes(buffer, read)
+                            if (normalized.isNotEmpty() && !writeAll(clientFd, normalized, clientGen = myGen)) {
+                                clientDisconnected = true
+                                return@executeStreamWithRedirects
+                            }
+                            streamedBytes += read
+                        }
+                    }
+                }.onFailure { ex ->
+                    lastDiagnostic = "Live falha na origem: ${ex.message}"
+                }
+
+                val hlsStart = initialHlsData
+                if (hlsStart != null && !clientDisconnected && isStillActiveClient()) {
+                    val outcome = streamHlsAsMpegTs(
+                        initialText = hlsStart.second,
+                        initialUrl = hlsStart.first,
+                        clientFd = clientFd,
+                        dlnaFeatures = dlnaFeatures,
+                        normalizer = normalizer,
+                        alreadySentHeaders = headersSent,
+                        clientGen = myGen,
+                    )
+                    headersSent = headersSent || outcome.headersSent
+                    clientDisconnected = outcome.clientDisconnected
+                    if (outcome.streamedAnySegment) {
+                        streamedBytes = 512 * 1024L
+                    }
+                }
+
+                if (clientDisconnected || !isStillActiveClient()) return
+                if (!headersSent && reconnects >= 4) {
+                    writeAll(clientFd, "HTTP/1.1 $lastErrorStatus Bad Gateway\r\nConnection: close\r\n\r\n".encodeToByteArray(), clientGen = myGen)
+                    return
+                }
+                if (headersSent && !writeAll(clientFd, BestCineMpegTsTools.NULL_PACKET, clientGen = myGen)) return
+                if (streamedBytes > 128 * 1024L) {
+                    reconnects = 0
+                    if (wasHls) normalizer.markDiscontinuity()
+                } else {
+                    reconnects += 1
+                }
+                val reconnectDelayMs = if (streamedBytes > 128 * 1024L) {
+                    if (wasHls) 800L else 500L
+                } else {
+                    minOf(700L + reconnects * 200L, 1_800L)
+                }
+                delay(reconnectDelayMs)
             }
-            if (headersSent && !writeAll(clientFd, BestCineMpegTsTools.NULL_PACKET)) return
-            if (streamedBytes > 128 * 1024L) {
-                reconnects = 0
-                if (wasHls) normalizer.markDiscontinuity()
-            } else {
-                reconnects += 1
+        } finally {
+            if (liveHeadersReadyGen == myGen) {
+                liveHeadersReadyGen = 0
             }
-            delay(if (wasHls) 850L else 550L)
+            keepaliveJob.cancel()
         }
     }
 
@@ -1338,7 +1395,10 @@ private class IosDlnaHttpProxy private constructor(
         dlnaFeatures: String,
         normalizer: BestCineMpegTsTools.MpegTsNormalizer,
         alreadySentHeaders: Boolean,
+        clientGen: Int? = null,
     ): IosHlsOutcome {
+        fun isStillActive(): Boolean =
+            running && (clientGen == null || (activeLiveClientGen == clientGen && liveClientFailedGen != clientGen))
         var videoMediaUrl = initialUrl
         var audioMediaUrl: String? = null
         var videoPlaylistText = initialText
@@ -1372,9 +1432,9 @@ private class IosDlnaHttpProxy private constructor(
         var lastStreamedSeq = -1L
         var isFirstPoll = true
         var consecutiveEmptyPolls = 0
-        var staleNoNewSegs = 0
+        var lastNewSegmentAtMs = currentTimeMillisIos()
 
-        while (running) {
+        while (isStillActive()) {
             val pollStartMs = currentTimeMillisIos()
             val parsedVideo = parseHlsMediaPlaylist(videoPlaylistText, videoMediaUrl)
             val segments = parsedVideo.segments
@@ -1447,17 +1507,14 @@ private class IosDlnaHttpProxy private constructor(
             isFirstPoll = false
 
             if (toStream.isEmpty()) {
-                staleNoNewSegs += 1
                 if (headersSent && !writeAll(clientFd, BestCineMpegTsTools.NULL_PACKET)) {
                     return IosHlsOutcome(true, headersSent, streamedAny)
                 }
-            } else {
-                staleNoNewSegs = 0
             }
 
             var consecutiveSegFailures = 0
             for (seg in toStream) {
-                if (!running) return IosHlsOutcome(true, headersSent, streamedAny)
+                if (!isStillActive()) return IosHlsOutcome(true, headersSent, streamedAny)
                 if (seg.precededByDiscontinuity) {
                     normalizer.markDiscontinuity()
                 }
@@ -1497,6 +1554,7 @@ private class IosDlnaHttpProxy private constructor(
                     streamedAny = true
                     consecutiveSegFailures = 0
                     lastStreamedSeq = seg.sequence
+                    lastNewSegmentAtMs = currentTimeMillisIos()
                     sentKeys.add("${seg.sequence}|${seg.url.substringBefore('?')}")
                     if (sentKeys.size > 2048) {
                         val it = sentKeys.iterator()
@@ -1519,16 +1577,18 @@ private class IosDlnaHttpProxy private constructor(
             }
 
             if (consecutiveSegFailures == 0) {
-                val targetPollMs = (parsedVideo.targetDurationSec.coerceIn(2, 6)) * 500L
+                val targetPollMs = (parsedVideo.targetDurationSec.coerceIn(2, 12)) * 450L
                 val elapsedMs = currentTimeMillisIos() - pollStartMs
-                val waitMs = (targetPollMs - elapsedMs).coerceAtLeast(300L)
+                val waitMs = (targetPollMs - elapsedMs).coerceAtLeast(350L)
                 delay(waitMs)
             }
 
             var refreshed: Triple<String, String?, String>? = null
             var pollTry = 0
-            val forceMasterNow = staleNoNewSegs >= 5 || consecutiveSegFailures >= 2
-            while (running && pollTry < 20 && refreshed == null) {
+            val staleTimeoutMs = maxOf(parsedVideo.targetDurationSec * 2_500L, 22_000L)
+            val isStaleNoNewSegs = (currentTimeMillisIos() - lastNewSegmentAtMs) >= staleTimeoutMs
+            val forceMasterNow = isStaleNoNewSegs || consecutiveSegFailures >= 2
+            while (isStillActive() && pollTry < 20 && refreshed == null) {
                 refreshed = refreshVideoAndAudioUrls(
                     currentVideoUrl = videoMediaUrl,
                     currentAudioUrl = audioMediaUrl,
@@ -1547,7 +1607,7 @@ private class IosDlnaHttpProxy private constructor(
             audioMediaUrl = refreshed.second
             videoPlaylistText = refreshed.third
             if (forceMasterNow) {
-                staleNoNewSegs = 0
+                lastNewSegmentAtMs = currentTimeMillisIos()
             }
         }
         return IosHlsOutcome(false, headersSent, streamedAny)
@@ -1730,6 +1790,7 @@ private class IosDlnaHttpProxy private constructor(
         targetUrl: String,
         rangeHeader: String?,
         forceIdentityEncoding: Boolean = false,
+        forceCloseConnection: Boolean = false,
     ) {
         val sameOriginAsDefault = extractUrlHost(targetUrl) == extractUrlHost(defaultUrl)
         defaultHeaders.forEach { (k, v) ->
@@ -1744,6 +1805,9 @@ private class IosDlnaHttpProxy private constructor(
         if (!rangeHeader.isNullOrBlank()) {
             header("Range", rangeHeader)
         }
+        if (forceCloseConnection) {
+            header("Connection", "close")
+        }
         if (forceIdentityEncoding && defaultHeaders.keys.none { it.equals("Accept-Encoding", ignoreCase = true) }) {
             header("Accept-Encoding", "identity")
         }
@@ -1757,6 +1821,7 @@ private class IosDlnaHttpProxy private constructor(
         initialUrl: String,
         rangeHeader: String?,
         forceIdentityEncoding: Boolean,
+        forceCloseConnection: Boolean = false,
         maxRedirects: Int = 10,
         onFinalResponse: suspend (HttpResponse, String) -> Unit,
     ) {
@@ -1768,6 +1833,7 @@ private class IosDlnaHttpProxy private constructor(
                     targetUrl = currentUrl,
                     rangeHeader = rangeHeader,
                     forceIdentityEncoding = forceIdentityEncoding,
+                    forceCloseConnection = forceCloseConnection,
                 )
             }.execute { resp ->
                 val code = resp.status.value
@@ -1811,7 +1877,11 @@ private class IosDlnaHttpProxy private constructor(
         var currentUrl = url
         for (hop in 0..maxRedirects) {
             val resp = metaHttpClient.get(currentUrl) {
-                applyUpstreamHeaders(targetUrl = currentUrl, rangeHeader = null)
+                applyUpstreamHeaders(
+                    targetUrl = currentUrl,
+                    rangeHeader = null,
+                    forceCloseConnection = isLiveStream && url == defaultUrl,
+                )
             }
             val code = resp.status.value
             val loc = resp.headers["Location"]?.trim()
@@ -2080,26 +2150,37 @@ private class IosDlnaHttpProxy private constructor(
         sb.toString()
     }
 
-    private fun writeAll(clientFd: Int, data: ByteArray, length: Int = data.size): Boolean {
+    private fun writeAll(
+        clientFd: Int,
+        data: ByteArray,
+        length: Int = data.size,
+        clientGen: Int? = null,
+    ): Boolean {
         if (length <= 0) return true
-        return data.usePinned { pinned ->
-            var offset = 0
-            while (offset < length) {
-                val sent = send(
-                    clientFd,
-                    pinned.addressOf(offset),
-                    (length - offset).convert(),
-                    0,
-                ).toInt()
-                if (sent < 0) {
-                    if (errno == EINTR) continue
-                    return@usePinned false
+        return synchronized(writeLock) {
+            val ok = data.usePinned { pinned ->
+                var offset = 0
+                while (offset < length) {
+                    val sent = send(
+                        clientFd,
+                        pinned.addressOf(offset),
+                        (length - offset).convert(),
+                        0,
+                    ).toInt()
+                    if (sent < 0) {
+                        if (errno == EINTR) continue
+                        return@usePinned false
+                    }
+                    if (sent == 0) return@usePinned false
+                    offset += sent
+                    val now = currentTimeMillisIos()
+                    lastActivityAtMs = now
+                    lastClientWriteAtMs = now
                 }
-                if (sent == 0) return@usePinned false
-                offset += sent
-                lastActivityAtMs = currentTimeMillisIos()
+                true
             }
-            true
+            if (!ok && clientGen != null) liveClientFailedGen = clientGen
+            ok
         }
     }
 

@@ -22,6 +22,19 @@ internal fun routeProfileSelection(
     }
 }
 
+internal fun shouldAwaitCloudProfilesBeforeGate(
+    isAuthenticatedCloudAccount: Boolean,
+    isOffline: Boolean,
+    comingFromAuth: Boolean,
+    hasPulledCloudProfilesForUser: Boolean,
+    cachedProfiles: List<NuvioProfile>,
+): Boolean {
+    if (!isAuthenticatedCloudAccount || isOffline) return false
+    if (hasPulledCloudProfilesForUser) return false
+    if (comingFromAuth) return true
+    return cachedProfiles.size <= 1
+}
+
 internal suspend fun showAlreadyActiveProfileToast(profile: NuvioProfile) {
     NuvioToastController.show(getString(Res.string.profile_already_active, profile.name))
 }

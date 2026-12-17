@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.nuvio.app.core.ui.ProfileMeshBackground
+import com.nuvio.app.bestcine.BestCineWhitePlexusBackground
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.membership.ProfileBackgroundRepository
 import com.nuvio.app.features.membership.ProfileBackgroundSelection
@@ -64,8 +64,9 @@ fun ProfileBackgroundBackdrop(
         }
 
         if (backgroundModel == null) {
-            ProfileMeshBackground(
-                profileColor = profileColor,
+            BestCineWhitePlexusBackground(
+                intensity = 0.80f,
+                accentColor = colorOverride,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

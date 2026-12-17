@@ -338,7 +338,10 @@ object SearchRepository {
             return
         }
 
-        val sources = nativeDiscoverSources + buildDiscoverSources(activeAddons) + serverLibraries.filter { it.library.kind != ServerMediaKind.MIXED }.map { ref ->
+        val sources = nativeDiscoverSources + buildDiscoverSources(
+            addons = activeAddons,
+            hasNativeDiscoverSources = nativeDiscoverSources.isNotEmpty(),
+        ) + serverLibraries.filter { it.library.kind != ServerMediaKind.MIXED }.map { ref ->
             DiscoverCatalogOption(
                 key = ref.target.let { "server:${it.connectionId}:${it.libraryId}" },
                 addonName = ServerRepository.sourceLabel(ref.connection),
@@ -557,12 +560,34 @@ object SearchRepository {
             }
     }
 
-    private fun buildDiscoverSources(addons: List<ManagedAddon>): List<DiscoverCatalogOption> {
+    private fun isCinemetaAddon(manifestId: String, manifestUrl: String): Boolean =
+        manifestId.equals("com.linvo.cinemeta", ignoreCase = true) ||
+            manifestUrl.contains("cinemeta", ignoreCase = true)
+
+    private fun localizedCinemetaCatalogName(rawName: String): String =
+        when (rawName.trim().lowercase()) {
+            "featured" -> "Destaques"
+            "new" -> "Novidades"
+            "popular" -> "Populares"
+            else -> rawName
+        }
+
+    private fun buildDiscoverSources(
+        addons: List<ManagedAddon>,
+        hasNativeDiscoverSources: Boolean = false,
+    ): List<DiscoverCatalogOption> {
         val ageLimit = BestCineParentalControl.activeAgeLimit()
         return addons.mapNotNull { addon ->
             val manifest = addon.manifest ?: return@mapNotNull null
             addon to manifest
         }.flatMap { (addon, manifest) ->
+            val isCinemeta = isCinemetaAddon(manifest.id, addon.manifestUrl)
+            // Quando os catálogos nativos PT-BR do BestCine (Populares, Lançamentos Recentes,
+            // Mais Bem Avaliados, Streamings BR) estão ativos, oculta os catálogos redundantes
+            // em inglês do Cinemeta (Popular, New, Featured) no Descobrir.
+            if (isCinemeta && hasNativeDiscoverSources) {
+                return@flatMap emptyList()
+            }
             manifest.catalogs
                 .filter { catalog ->
                     catalog.supportsDiscover() &&
@@ -571,13 +596,14 @@ object SearchRepository {
                 }
                 .map { catalog ->
                     val genreExtra = catalog.genreExtra()
+                    val displayName = if (isCinemeta) localizedCinemetaCatalogName(catalog.name) else catalog.name
                     DiscoverCatalogOption(
                         key = "${manifest.id}:${catalog.type}:${catalog.id}",
                         addonName = addon.displayTitle,
                         manifestUrl = addon.manifestUrl,
                         type = catalog.type,
                         catalogId = catalog.id,
-                        catalogName = catalog.name,
+                        catalogName = displayName,
                         genreOptions = genreExtra?.options.orEmpty().filter { g ->
                             BestCineParentalControl.isDiscoverGenreAllowed(g, ageLimit)
                         },
@@ -693,7 +719,7 @@ object SearchRepository {
                         forceRefresh = forceRefresh,
                     )
                 } else {
-                    fetchCatalogPage(
+                    val rawPage = fetchCatalogPage(
                         manifestUrl = selectedCatalog.manifestUrl,
                         type = selectedCatalog.type,
                         catalogId = selectedCatalog.catalogId,
@@ -701,6 +727,21 @@ object SearchRepository {
                         skip = requestedSkip.takeIf { it > 0 },
                         forceRefresh = forceRefresh,
                     )
+                    if (
+                        selectedCatalog.manifestUrl.contains("cinemeta", ignoreCase = true) &&
+                        (selectedCatalog.type == "movie" || selectedCatalog.type == "series")
+                    ) {
+                        val localized = runCatching {
+                            BestCineSearchEngine.localizeCatalogItemsToPtBr(
+                                items = rawPage.items,
+                                type = selectedCatalog.type,
+                                addons = com.nuvio.app.features.addons.AddonRepository.uiState.value.addons.enabledAddons(),
+                            )
+                        }.getOrDefault(rawPage.items)
+                        rawPage.copy(items = localized)
+                    } else {
+                        rawPage
+                    }
                 }.withUnreleasedFilter()
             }.fold(
                 onSuccess = { page ->

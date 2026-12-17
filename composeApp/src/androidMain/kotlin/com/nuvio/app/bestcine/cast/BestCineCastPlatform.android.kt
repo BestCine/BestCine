@@ -21,6 +21,7 @@ import com.nuvio.app.bestcine.BestCineAndroidContext
 import com.nuvio.app.bestcine.dns.BestCineDohDns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -42,6 +43,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
@@ -334,9 +336,16 @@ private class AndroidDlnaHttpProxy(
 ) {
     private val httpClient = OkHttpClient.Builder()
         .dns(BestCineDohDns)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(if (isLiveStream) 20 else 90, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(
+            if (isLiveStream) {
+                ConnectionPool(1, 5, TimeUnit.SECONDS)
+            } else {
+                ConnectionPool(4, 30, TimeUnit.SECONDS)
+            },
+        )
+        .connectTimeout(if (isLiveStream) 8 else 15, TimeUnit.SECONDS)
+        .readTimeout(if (isLiveStream) 18 else 90, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -347,6 +356,7 @@ private class AndroidDlnaHttpProxy(
     val port: Int get() = serverSocket.localPort
     private val executor = Executors.newCachedThreadPool()
     private val receivedAnyRequest = AtomicBoolean(false)
+    private val activeLiveClientGen = AtomicInteger(0)
     val hasReceivedRequest: Boolean get() = receivedAnyRequest.get()
 
     @Volatile
@@ -390,7 +400,96 @@ private class AndroidDlnaHttpProxy(
     fun stop() {
         running = false
         runCatching { serverSocket.close() }
+        runCatching { httpClient.connectionPool.evictAll() }
         runCatching { executor.shutdownNow() }
+    }
+
+    private fun evictIdleUpstreamConnections() {
+        runCatching { httpClient.connectionPool.evictAll() }
+    }
+
+    private class SynchronizedLiveOutputStream(
+        private val delegate: OutputStream,
+    ) : OutputStream() {
+        private val writeLock = Any()
+
+        @Volatile
+        var headersReady: Boolean = false
+            private set
+
+        @Volatile
+        var clientFailed: Boolean = false
+            private set
+
+        @Volatile
+        var lastWriteAtMs: Long = System.currentTimeMillis()
+            private set
+
+        fun markHeadersSent() {
+            synchronized(writeLock) {
+                headersReady = true
+                lastWriteAtMs = System.currentTimeMillis()
+            }
+        }
+
+        fun writeKeepaliveIfIdle(idleThresholdMs: Long): Boolean {
+            if (!headersReady || clientFailed) return !clientFailed
+            if (System.currentTimeMillis() - lastWriteAtMs < idleThresholdMs) return true
+            return synchronized(writeLock) {
+                if (!headersReady || clientFailed) return@synchronized !clientFailed
+                if (System.currentTimeMillis() - lastWriteAtMs < idleThresholdMs) return@synchronized true
+                try {
+                    delegate.write(BestCineMpegTsTools.NULL_PACKET)
+                    delegate.flush()
+                    lastWriteAtMs = System.currentTimeMillis()
+                    true
+                } catch (_: Throwable) {
+                    clientFailed = true
+                    false
+                }
+            }
+        }
+
+        override fun write(b: Int) {
+            synchronized(writeLock) {
+                try {
+                    delegate.write(b)
+                    lastWriteAtMs = System.currentTimeMillis()
+                } catch (e: Throwable) {
+                    clientFailed = true
+                    throw e
+                }
+            }
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            synchronized(writeLock) {
+                try {
+                    delegate.write(b, off, len)
+                    if (len > 0) lastWriteAtMs = System.currentTimeMillis()
+                } catch (e: Throwable) {
+                    clientFailed = true
+                    throw e
+                }
+            }
+        }
+
+        override fun flush() {
+            synchronized(writeLock) {
+                try {
+                    delegate.flush()
+                } catch (e: Throwable) {
+                    clientFailed = true
+                    throw e
+                }
+            }
+        }
+
+        override fun close() {
+            synchronized(writeLock) {
+                delegate.close()
+            }
+        }
     }
 
     private fun handleClient(client: Socket) {
@@ -705,122 +804,168 @@ private class AndroidDlnaHttpProxy(
      * - Em TS puro: reconexão contínua + keepalive NULL + normalizador PTS/PCR/CC;
      * - Em HLS/Pluto TV: loop externo resiliente + muxer vídeo+áudio separado + renovação de tokens + keepalive NULL!
      */
-    private fun handleLiveOrHlsAsTsStream(out: OutputStream, dlnaFeatures: String) {
-        val normalizer = BestCineMpegTsTools.MpegTsNormalizer()
-        var headersSent = false
-        var reconnects = 0
+    private fun handleLiveOrHlsAsTsStream(rawOut: OutputStream, dlnaFeatures: String) {
+        val myGen = activeLiveClientGen.incrementAndGet()
+        fun isStillActiveClient(): Boolean = running && activeLiveClientGen.get() == myGen
 
-        while (running && reconnects < 30) {
-            val resp = openUpstreamWithRetry(defaultUrl, rangeHeader = null, maxAttempts = 3)
-            if (resp == null) {
-                if (!headersSent) {
-                    runCatching {
-                        out.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
-                        out.flush()
-                    }
-                    return
+        val out = SynchronizedLiveOutputStream(rawOut)
+        val keepaliveActive = AtomicBoolean(true)
+        val keepaliveFuture = executor.submit {
+            while (isStillActiveClient() && keepaliveActive.get() && !out.clientFailed) {
+                try {
+                    Thread.sleep(500L)
+                } catch (_: InterruptedException) {
+                    break
                 }
-                if (!writeKeepaliveNullPacket(out)) return
-                reconnects += 1
-                if (!safeSleep(800L)) return
-                continue
+                if (!isStillActiveClient() || !keepaliveActive.get()) break
+                if (!out.writeKeepaliveIfIdle(1_500L)) break
             }
+        }
 
-            var clientDisconnected = false
-            var streamedBytes = 0L
-            var wasHls = false
-            resp.use { r ->
-                val statusCode = r.code
-                val body = r.body
-                if (body == null || statusCode !in 200..299) {
-                    lastDiagnostic = "Live origem retornou HTTP $statusCode"
+        try {
+            val normalizer = BestCineMpegTsTools.MpegTsNormalizer()
+            var headersSent = false
+            var reconnects = 0
+
+            while (isStillActiveClient() && !out.clientFailed && reconnects < 30) {
+                if (reconnects > 0 || headersSent) {
+                    evictIdleUpstreamConnections()
+                }
+                val resp = openUpstreamWithRetry(
+                    url = defaultUrl,
+                    rangeHeader = null,
+                    maxAttempts = 3,
+                    forceCloseConnection = true,
+                )
+                if (resp == null) {
+                    evictIdleUpstreamConnections()
                     if (!headersSent) {
                         runCatching {
-                            out.write("HTTP/1.1 $statusCode Bad Gateway\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+                            out.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
                             out.flush()
                         }
-                        clientDisconnected = true
-                        return@use
+                        return
                     }
-                    return@use
+                    if (!writeKeepaliveNullPacket(out)) return
+                    reconnects += 1
+                    val backoffMs = minOf(700L + reconnects * 200L, 1_800L)
+                    if (!safeSleep(backoffMs)) return
+                    continue
                 }
 
-                val finalUrl = r.request.url.toString()
-                val upstreamMime = r.header("Content-Type")?.lowercase().orEmpty()
-                val input = BufferedInputStream(body.byteStream(), 64 * 1024)
-                input.mark(8192)
-                val probeBuf = ByteArray(256)
-                val probeRead = input.read(probeBuf).coerceAtLeast(0)
-                input.reset()
+                var clientDisconnected = false
+                var streamedBytes = 0L
+                var wasHls = false
+                var initialHlsData: Pair<String, String>? = null
+                resp.use { r ->
+                    val statusCode = r.code
+                    val body = r.body
+                    if (body == null || statusCode !in 200..299) {
+                        lastDiagnostic = "Live origem retornou HTTP $statusCode"
+                        if (!headersSent) {
+                            runCatching {
+                                out.write("HTTP/1.1 $statusCode Bad Gateway\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+                                out.flush()
+                            }
+                            clientDisconnected = true
+                            return@use
+                        }
+                        return@use
+                    }
 
-                val probeText = if (probeRead > 0) String(probeBuf, 0, probeRead, StandardCharsets.UTF_8).trimStart() else ""
-                val isHlsPlaylist = probeText.startsWith("#EXTM3U") ||
-                    upstreamMime.contains("mpegurl") ||
-                    finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
+                    val finalUrl = r.request.url.toString()
+                    val upstreamMime = r.header("Content-Type")?.lowercase().orEmpty()
+                    val input = BufferedInputStream(body.byteStream(), 64 * 1024)
+                    input.mark(8192)
+                    val probeBuf = ByteArray(256)
+                    val probeRead = input.read(probeBuf).coerceAtLeast(0)
+                    input.reset()
 
-                if (isHlsPlaylist) {
-                    wasHls = true
-                    lastDiagnostic = "Live HLS -> video/mp2t (muxed+normalizado)"
-                    val initialPlaylist = input.bufferedReader(StandardCharsets.UTF_8).readText()
+                    val probeText = if (probeRead > 0) String(probeBuf, 0, probeRead, StandardCharsets.UTF_8).trimStart() else ""
+                    val isHlsPlaylist = probeText.startsWith("#EXTM3U") ||
+                        upstreamMime.contains("mpegurl") ||
+                        finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
+
+                    if (isHlsPlaylist) {
+                        wasHls = true
+                        lastDiagnostic = "Live HLS -> video/mp2t (muxed+normalizado)"
+                        val initialPlaylist = input.bufferedReader(StandardCharsets.UTF_8).readText()
+                        initialHlsData = finalUrl to initialPlaylist
+                        return@use
+                    }
+
+                    lastDiagnostic = "Live TS -> video/mp2t"
+                    if (!headersSent) {
+                        try {
+                            writeLiveTsHeaders(out, dlnaFeatures)
+                            headersSent = true
+                        } catch (_: Throwable) {
+                            clientDisconnected = true
+                            return@use
+                        }
+                    } else {
+                        normalizer.markDiscontinuity()
+                    }
+
+                    val buffer = ByteArray(16 * 1024)
+                    while (isStillActiveClient() && !out.clientFailed) {
+                        val read = try {
+                            input.read(buffer)
+                        } catch (_: Throwable) {
+                            -1
+                        }
+                        if (read <= 0) break
+                        try {
+                            normalizer.normalizeChunk(buffer, read) { bytes ->
+                                out.write(bytes)
+                                out.flush()
+                            }
+                            streamedBytes += read
+                        } catch (_: Throwable) {
+                            clientDisconnected = true
+                            break
+                        }
+                    }
+                }
+
+                val hlsStart = initialHlsData
+                if (hlsStart != null && !clientDisconnected && isStillActiveClient()) {
                     val hlsResult = streamHlsAsMpegTs(
-                        initialText = initialPlaylist,
-                        initialUrl = finalUrl,
+                        initialText = hlsStart.second,
+                        initialUrl = hlsStart.first,
                         out = out,
                         dlnaFeatures = dlnaFeatures,
                         normalizer = normalizer,
                         alreadySentHeaders = headersSent,
+                        clientGen = myGen,
                     )
                     headersSent = headersSent || hlsResult.headersSent
                     clientDisconnected = hlsResult.clientDisconnected
                     if (hlsResult.streamedAnySegment) {
                         streamedBytes = 512 * 1024L
                     }
-                    return@use
                 }
 
-                lastDiagnostic = "Live TS -> video/mp2t"
-                if (!headersSent) {
-                    try {
-                        writeLiveTsHeaders(out, dlnaFeatures)
-                        headersSent = true
-                    } catch (_: Throwable) {
-                        clientDisconnected = true
-                        return@use
-                    }
+                evictIdleUpstreamConnections()
+                if (clientDisconnected || out.clientFailed || !isStillActiveClient()) return
+                if (headersSent && !writeKeepaliveNullPacket(out)) return
+                if (streamedBytes > 128 * 1024L) {
+                    reconnects = 0
+                    if (wasHls) normalizer.markDiscontinuity()
                 } else {
-                    normalizer.markDiscontinuity()
+                    reconnects += 1
                 }
-
-                val buffer = ByteArray(16 * 1024)
-                while (running) {
-                    val read = try {
-                        input.read(buffer)
-                    } catch (_: Throwable) {
-                        -1
-                    }
-                    if (read <= 0) break
-                    try {
-                        normalizer.normalizeChunk(buffer, read) { bytes ->
-                            out.write(bytes)
-                            out.flush()
-                        }
-                        streamedBytes += read
-                    } catch (_: Throwable) {
-                        clientDisconnected = true
-                        break
-                    }
+                val reconnectDelayMs = if (streamedBytes > 128 * 1024L) {
+                    if (wasHls) 800L else 500L
+                } else {
+                    minOf(700L + reconnects * 200L, 1_800L)
                 }
+                if (!safeSleep(reconnectDelayMs)) return
             }
-
-            if (clientDisconnected) return
-            if (headersSent && !writeKeepaliveNullPacket(out)) return
-            if (streamedBytes > 128 * 1024L) {
-                reconnects = 0
-                if (wasHls) normalizer.markDiscontinuity()
-            } else {
-                reconnects += 1
-            }
-            if (!safeSleep(if (wasHls) 900L else 550L)) return
+        } finally {
+            keepaliveActive.set(false)
+            runCatching { keepaliveFuture.cancel(true) }
+            evictIdleUpstreamConnections()
         }
     }
 
@@ -844,6 +989,9 @@ private class AndroidDlnaHttpProxy(
         }
         out.write(headerBlock.toByteArray(StandardCharsets.ISO_8859_1))
         out.flush()
+        if (out is SynchronizedLiveOutputStream) {
+            out.markHeadersSent()
+        }
     }
 
     private data class SelectedVariant(
@@ -864,7 +1012,9 @@ private class AndroidDlnaHttpProxy(
         dlnaFeatures: String,
         normalizer: BestCineMpegTsTools.MpegTsNormalizer,
         alreadySentHeaders: Boolean,
+        clientGen: Int? = null,
     ): HlsStreamOutcome {
+        fun isStillActive(): Boolean = running && (clientGen == null || activeLiveClientGen.get() == clientGen)
         var videoMediaUrl = initialUrl
         var audioMediaUrl: String? = null
         var videoPlaylistText = initialText
@@ -903,9 +1053,9 @@ private class AndroidDlnaHttpProxy(
         var lastStreamedSeq = -1L
         var isFirstPoll = true
         var consecutiveEmptyPolls = 0
-        var staleNoNewSegs = 0
+        var lastNewSegmentAtMs = System.currentTimeMillis()
 
-        while (running) {
+        while (isStillActive()) {
             val pollStartMs = System.currentTimeMillis()
             val parsedVideo = parseHlsMediaPlaylist(videoPlaylistText, videoMediaUrl)
             val segments = parsedVideo.segments
@@ -969,17 +1119,14 @@ private class AndroidDlnaHttpProxy(
             isFirstPoll = false
 
             if (toStream.isEmpty()) {
-                staleNoNewSegs += 1
                 if (headersSent && !writeKeepaliveNullPacket(out)) {
                     return HlsStreamOutcome(true, headersSent, streamedAny)
                 }
-            } else {
-                staleNoNewSegs = 0
             }
 
             var consecutiveSegFailures = 0
             for (seg in toStream) {
-                if (!running) return HlsStreamOutcome(true, headersSent, streamedAny)
+                if (!isStillActive()) return HlsStreamOutcome(true, headersSent, streamedAny)
                 if (seg.precededByDiscontinuity) {
                     normalizer.markDiscontinuity()
                 }
@@ -1019,6 +1166,7 @@ private class AndroidDlnaHttpProxy(
                     streamedAny = true
                     consecutiveSegFailures = 0
                     lastStreamedSeq = seg.sequence
+                    lastNewSegmentAtMs = System.currentTimeMillis()
                     sentKeys.add(segmentDedupeKey(seg))
                     if (sentKeys.size > 2048) {
                         val it = sentKeys.iterator()
@@ -1041,16 +1189,18 @@ private class AndroidDlnaHttpProxy(
             }
 
             if (consecutiveSegFailures == 0) {
-                val targetPollMs = (parsedVideo.targetDurationSec.coerceIn(2, 6)) * 500L
+                val targetPollMs = (parsedVideo.targetDurationSec.coerceIn(2, 12)) * 450L
                 val elapsedMs = System.currentTimeMillis() - pollStartMs
-                val waitMs = (targetPollMs - elapsedMs).coerceAtLeast(300L)
+                val waitMs = (targetPollMs - elapsedMs).coerceAtLeast(350L)
                 if (!safeSleep(waitMs)) return HlsStreamOutcome(true, headersSent, streamedAny)
             }
 
             var refreshed: Triple<String, String?, String>? = null
             var pollTry = 0
-            val forceMasterNow = staleNoNewSegs >= 5 || consecutiveSegFailures >= 2
-            while (running && pollTry < 20 && refreshed == null) {
+            val staleTimeoutMs = maxOf(parsedVideo.targetDurationSec * 2_500L, 22_000L)
+            val isStaleNoNewSegs = (System.currentTimeMillis() - lastNewSegmentAtMs) >= staleTimeoutMs
+            val forceMasterNow = isStaleNoNewSegs || consecutiveSegFailures >= 2
+            while (isStillActive() && pollTry < 20 && refreshed == null) {
                 refreshed = refreshVideoAndAudioUrls(
                     currentVideoUrl = videoMediaUrl,
                     currentAudioUrl = audioMediaUrl,
@@ -1069,7 +1219,7 @@ private class AndroidDlnaHttpProxy(
             audioMediaUrl = refreshed.second
             videoPlaylistText = refreshed.third
             if (forceMasterNow) {
-                staleNoNewSegs = 0
+                lastNewSegmentAtMs = System.currentTimeMillis()
             }
         }
         return HlsStreamOutcome(clientDisconnected = false, headersSent = headersSent, streamedAnySegment = streamedAny)
@@ -1190,6 +1340,7 @@ private class AndroidDlnaHttpProxy(
             }
 
             var headerWritten = !sendHeadersFirst
+            var segmentBytesDelivered = 0L
             val buf = ByteArray(16 * 1024)
             try {
                 rawStream.use { inp ->
@@ -1205,14 +1356,20 @@ private class AndroidDlnaHttpProxy(
                                 out.write(bytes)
                                 out.flush()
                             }
+                            segmentBytesDelivered += read
                         } catch (_: Throwable) {
                             return@use SegmentStreamResult.CLIENT_DISCONNECTED
                         }
                     }
                 }
-                if (headerWritten) SegmentStreamResult.OK else SegmentStreamResult.UPSTREAM_FAILED
+                if (segmentBytesDelivered > 0L) SegmentStreamResult.OK else SegmentStreamResult.UPSTREAM_FAILED
             } catch (_: Throwable) {
-                if (headerWritten) SegmentStreamResult.OK else SegmentStreamResult.UPSTREAM_FAILED
+                if (segmentBytesDelivered > 0L) {
+                    normalizer.markDiscontinuity()
+                    SegmentStreamResult.OK
+                } else {
+                    SegmentStreamResult.UPSTREAM_FAILED
+                }
             }
         }
     }
@@ -1227,8 +1384,11 @@ private class AndroidDlnaHttpProxy(
                 if (text.contains("#EXTM3U")) return Triple(currentVideoUrl, currentAudioUrl, text)
             }
         }
-        // Se a sessão/token da variante expirou, re-resolve a master playlist a partir do defaultUrl!
-        val resp = runCatching { openUpstream(defaultUrl, rangeHeader = null) }.getOrNull() ?: return null
+        // Se a sessão/token da variante expirou, fecha conexões antigas e re-resolve a master playlist a partir do defaultUrl!
+        evictIdleUpstreamConnections()
+        val resp = runCatching {
+            openUpstream(defaultUrl, rangeHeader = null, forceCloseConnection = true)
+        }.getOrNull() ?: return null
         return resp.use { r ->
             if (!r.isSuccessful) return@use null
             val resolvedUrl = r.request.url.toString()
@@ -1244,11 +1404,21 @@ private class AndroidDlnaHttpProxy(
         }
     }
 
-    private fun openUpstreamWithRetry(url: String, rangeHeader: String?, maxAttempts: Int): Response? {
+    private fun openUpstreamWithRetry(
+        url: String,
+        rangeHeader: String?,
+        maxAttempts: Int,
+        forceCloseConnection: Boolean = false,
+    ): Response? {
         var attempt = 0
         while (running && attempt < maxAttempts) {
             attempt += 1
-            val resp = runCatching { openUpstream(url, rangeHeader) }.getOrElse { ex ->
+            if (attempt > 1 && isLiveStream) {
+                evictIdleUpstreamConnections()
+            }
+            val resp = runCatching {
+                openUpstream(url, rangeHeader, forceCloseConnection = forceCloseConnection)
+            }.getOrElse { ex ->
                 lastDiagnostic = "Origem erro (tentativa $attempt): ${ex.message}"
                 null
             }
@@ -1266,7 +1436,11 @@ private class AndroidDlnaHttpProxy(
         return null
     }
 
-    private fun openUpstream(url: String, rangeHeader: String?): Response {
+    private fun openUpstream(
+        url: String,
+        rangeHeader: String?,
+        forceCloseConnection: Boolean = false,
+    ): Response {
         val builder = Request.Builder().url(url).get()
         defaultHeaders.forEach { (k, v) ->
             if (!k.equals("host", ignoreCase = true) && !k.equals("range", ignoreCase = true)) {
@@ -1275,6 +1449,9 @@ private class AndroidDlnaHttpProxy(
         }
         if (!rangeHeader.isNullOrBlank()) {
             builder.header("Range", rangeHeader)
+        }
+        if (forceCloseConnection) {
+            builder.header("Connection", "close")
         }
         if (defaultHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")

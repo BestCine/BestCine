@@ -390,6 +390,7 @@ object BestCineStreamingCatalogs {
             }
             // Séries
             add(BestCineDiscoverCatalogSpec(DISCOVER_POPULAR_ID, "series", "Populares", "BestCine", seriesGenres))
+            add(BestCineDiscoverCatalogSpec(DISCOVER_RECENT_ID, "series", "Lançamentos Recentes", "BestCine", seriesGenres))
             add(BestCineDiscoverCatalogSpec(DISCOVER_TOP_RATED_ID, "series", "Mais Bem Avaliadas", "BestCine", seriesGenres))
             add(BestCineDiscoverCatalogSpec(DISCOVER_ANIMES_ID, "series", "Animes", "BestCine", emptyList()))
             add(BestCineDiscoverCatalogSpec(DISCOVER_DORAMAS_ID, "series", "Doramas & K-Dramas", "BestCine", emptyList()))
@@ -680,13 +681,19 @@ object BestCineStreamingCatalogs {
                     put("vote_count.gte", if (isSeries) "200" else "400")
                     put("region", WATCH_REGION_BR)
                 }
-                catalogId == DISCOVER_RECENT_ID && !isSeries -> {
+                catalogId == DISCOVER_RECENT_ID -> {
                     val todayIso = CurrentDateProvider.todayIsoDate()
                     val currentYear = todayIso.take(4).toIntOrNull() ?: 2025
                     put("region", WATCH_REGION_BR)
-                    put("primary_release_date.gte", "${currentYear - 1}-01-01")
-                    put("primary_release_date.lte", todayIso)
-                    put("vote_count.gte", "40")
+                    if (isSeries) {
+                        put("first_air_date.gte", "${currentYear - 1}-01-01")
+                        put("first_air_date.lte", todayIso)
+                        put("vote_count.gte", "25")
+                    } else {
+                        put("primary_release_date.gte", "${currentYear - 1}-01-01")
+                        put("primary_release_date.lte", todayIso)
+                        put("vote_count.gte", "40")
+                    }
                 }
                 catalogId == DISCOVER_BRAZIL_ID -> {
                     put("with_original_language", "pt")

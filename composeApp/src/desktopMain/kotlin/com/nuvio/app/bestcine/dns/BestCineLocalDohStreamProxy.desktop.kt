@@ -82,6 +82,10 @@ internal object BestCineLocalDohStreamProxy {
             .build()
     }
 
+    fun evictIdleConnections() {
+        runCatching { proxyClient.connectionPool.evictAll() }
+    }
+
     data class PlaybackTarget(
         val url: String,
         val headerLines: List<String>,

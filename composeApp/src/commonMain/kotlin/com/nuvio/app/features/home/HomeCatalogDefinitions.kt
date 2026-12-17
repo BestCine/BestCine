@@ -89,14 +89,27 @@ fun buildHomeCatalogDefinitions(addons: List<ManagedAddon>): List<HomeCatalogDef
             showBestCineDefaults || !AddonRepository.isBestCineOfficialAddonUrl(addon.manifestUrl)
         }
         .flatMap { (addon, manifest) ->
+            val isCinemeta = manifest.id.equals("com.linvo.cinemeta", ignoreCase = true) ||
+                addon.manifestUrl.contains("cinemeta", ignoreCase = true)
             manifest.catalogs
-                .filter { catalog -> catalog.extra.none { it.isRequired } }
+                .filter { catalog ->
+                    catalog.extra.none { it.isRequired } &&
+                        !(
+                            isCinemeta && showBestCineDefaults && (
+                                catalog.id.equals("top", ignoreCase = true) ||
+                                    catalog.id.equals("year", ignoreCase = true) ||
+                                    catalog.id.equals("imdbRating", ignoreCase = true)
+                                )
+                            )
+                }
                 .map { catalog ->
-                    val displayCatalogName = if (
-                        manifest.id.equals("com.linvo.cinemeta", ignoreCase = true) &&
-                        catalog.name.equals("Featured", ignoreCase = true)
-                    ) {
-                        "Destaques"
+                    val displayCatalogName = if (isCinemeta) {
+                        when (catalog.name.trim().lowercase()) {
+                            "featured" -> "Destaques"
+                            "new" -> "Novidades"
+                            "popular" -> "Populares"
+                            else -> catalog.name
+                        }
                     } else {
                         catalog.name
                     }

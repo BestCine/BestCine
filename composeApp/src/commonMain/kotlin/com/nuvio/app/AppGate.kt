@@ -34,6 +34,7 @@ import com.nuvio.app.controller.ControllerScreenType
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.auth.DeviceSessionRegistration
+import com.nuvio.app.core.auth.isAnonymous
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.sync.ProfileSettingsSync
@@ -63,6 +64,7 @@ import com.nuvio.app.features.profiles.ProfileEditScreen
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.ProfileSelectionScreen
 import com.nuvio.app.features.profiles.profileAvatarImageUrl
+import com.nuvio.app.features.profiles.shouldAwaitCloudProfilesBeforeGate
 import com.nuvio.app.features.simkl.SimklAuthRepository
 import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktSettingsRepository
@@ -74,6 +76,7 @@ import com.nuvio.app.navigation.AppRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal suspend fun warmProfileBoundRepositories() {
     withContext(Dispatchers.Default) {
@@ -208,6 +211,7 @@ internal fun AppGate(
     var profileSelectionTransitionActive by rememberSaveable { mutableStateOf(false) }
     var skipProfileSelectionEnterAnimation by remember { mutableStateOf(false) }
     var mainContentStarted by rememberSaveable { mutableStateOf(false) }
+    var pendingPostAuthProfilePull by rememberSaveable { mutableStateOf(false) }
     var switchingProfile by remember { mutableStateOf<NuvioProfile?>(null) }
     val gateScope = rememberCoroutineScope()
     val externalMainContentReady = if (!renderMainContent && appGateController != null) {
@@ -369,13 +373,14 @@ internal fun AppGate(
         BestCineAccountRepository.state
     }.collectAsStateWithLifecycle()
 
-    LaunchedEffect(authState, bestCineState.isConnected, networkStatusUiState.condition, profileState.profiles) {
+    LaunchedEffect(authState, bestCineState.isConnected) {
         BestCineAccountRepository.ensureLoaded()
 
         // Fork fechado BestCine: o app só pode ser usado com conta Google BestCine conectada
         if (!BestCineAccountRepository.state.value.isConnected) {
             profileSelectionLoading = false
             profileSelectionTransitionActive = false
+            pendingPostAuthProfilePull = true
             gateScreen = AppGateScreen.Auth.name
             return@LaunchedEffect
         }
@@ -388,12 +393,32 @@ internal fun AppGate(
                 // Garante sessão local interna invisível apenas quando não há Conta Nuvio salva
                 if (!AuthRepository.hasStoredNuvioTrackingSession()) {
                     AuthRepository.signInAnonymously()
+                } else {
+                    gateScreen = AppGateScreen.Loading.name
                 }
             }
             is AuthState.Authenticated -> {
                 val authenticatedState = authState as AuthState.Authenticated
                 ProfileRepository.ensureLoaded(authenticatedState.userId)
                 if (gateScreen == AppGateScreen.Loading.name || gateScreen == AppGateScreen.Auth.name) {
+                    val comingFromAuth = pendingPostAuthProfilePull || gateScreen == AppGateScreen.Auth.name
+                    val shouldAwaitCloudProfiles = shouldAwaitCloudProfilesBeforeGate(
+                        isAuthenticatedCloudAccount = !authenticatedState.isAnonymous &&
+                            AuthRepository.isNuvioBackendConfigured(),
+                        isOffline = NetworkStatusRepository.uiState.value.condition == NetworkCondition.NoInternet,
+                        comingFromAuth = comingFromAuth,
+                        hasPulledCloudProfilesForUser = ProfileRepository.hasPulledCloudProfilesFor(
+                            authenticatedState.userId,
+                        ),
+                        cachedProfiles = ProfileRepository.state.value.profiles,
+                    )
+                    if (shouldAwaitCloudProfiles) {
+                        gateScreen = AppGateScreen.Loading.name
+                        withTimeoutOrNull(5_000L) {
+                            ProfileRepository.ensureCloudProfilesPulled(authenticatedState.userId)
+                        }
+                    }
+                    pendingPostAuthProfilePull = false
                     enterProfileGate(ProfileRepository.state.value.profiles, syncOnEnter = true)
                 }
             }
@@ -403,7 +428,7 @@ internal fun AppGate(
     LaunchedEffect((authState as? AuthState.Authenticated)?.userId) {
         val authenticatedState = authState as? AuthState.Authenticated ?: return@LaunchedEffect
         ProfileRepository.ensureLoaded(authenticatedState.userId)
-        ProfileRepository.pullProfiles()
+        ProfileRepository.ensureCloudProfilesPulled(authenticatedState.userId)
     }
 
     LaunchedEffect(
@@ -419,6 +444,20 @@ internal fun AppGate(
             autoSkipProfileSelection &&
             gateScreen == AppGateScreen.ProfileSelection.name
         ) {
+            val authenticatedState = authState as? AuthState.Authenticated
+            val waitingForInitialCloudProfiles = authenticatedState != null &&
+                shouldAwaitCloudProfilesBeforeGate(
+                    isAuthenticatedCloudAccount = !authenticatedState.isAnonymous &&
+                        AuthRepository.isNuvioBackendConfigured(),
+                    isOffline = NetworkStatusRepository.uiState.value.condition == NetworkCondition.NoInternet,
+                    comingFromAuth = pendingPostAuthProfilePull,
+                    hasPulledCloudProfilesForUser = ProfileRepository.hasPulledCloudProfilesFor(
+                        authenticatedState.userId,
+                    ),
+                    cachedProfiles = profileState.profiles,
+                )
+            if (waitingForInitialCloudProfiles) return@LaunchedEffect
+
             rememberedStartupProfile(profileState.profiles)?.let { profile ->
                 selectProfile(profile, sync = true)
                 gateScreen = AppGateScreen.Main.name
@@ -626,6 +665,7 @@ internal fun AppGate(
                                     profile = profile,
                                     sync = authState is AuthState.Authenticated,
                                 )
+                                autoSkipProfileSelection = false
                                 gateScreen = AppGateScreen.Main.name
                                 if (!renderMainContent) {
                                     onActivate?.invoke(AppScreenTab.Home)

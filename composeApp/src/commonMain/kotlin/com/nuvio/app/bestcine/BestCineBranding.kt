@@ -32,26 +32,19 @@ object BestCineBranding {
 
     val PrimaryBlue = Color(0xFF1E6BFF)
     val PrimaryBlueBright = Color(0xFF4299FF)
-    val DeepNightBackground = Color(0xFF070B14)
+    val DeepNightBackground = Color(0xFF0B0F17)
 
     val AuthGradientLarge: Array<Pair<Float, Color>> = arrayOf(
-        0f to Color(0xFF0B245B),
-        0.14f to Color(0xFF0A2050),
-        0.26f to Color(0xFF08173A),
-        0.38f to Color(0xFF061028),
-        0.52f to Color(0xFF040A18),
-        0.66f to Color(0xFF03050C),
-        0.78f to Color.Black,
-        1f to Color.Black,
+        0f to Color(0xFF151C28),
+        0.22f to Color(0xFF101520),
+        0.52f to Color(0xFF0B0F17),
+        1f to Color(0xFF080B12),
     )
 
     val AuthGradientMobile: Array<Pair<Float, Color>> = arrayOf(
-        0f to Color(0xFF0B245B),
-        0.14f to Color(0xFF0A2050),
-        0.26f to Color(0xFF08173A),
-        0.38f to Color(0xFF061028),
-        0.52f to Color(0xFF040A18),
-        0.64f to Color.Black,
-        1f to Color.Black,
+        0f to Color(0xFF151C28),
+        0.26f to Color(0xFF101520),
+        0.58f to Color(0xFF0B0F17),
+        1f to Color(0xFF080B12),
     )
 }

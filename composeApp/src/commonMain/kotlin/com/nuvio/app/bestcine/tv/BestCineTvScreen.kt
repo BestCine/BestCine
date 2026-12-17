@@ -16,9 +16,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +54,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +64,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -103,6 +110,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -250,12 +258,11 @@ internal fun BestCineTvScreen(
         previousWindowFullscreen = isWindowFullscreen
     }
 
-    LaunchedEffect(isSelectedTab, uiState.selectedCategory) {
+    val isMatchesCategory = uiState.selectedCategory == BESTCINE_TV_MATCHES_CATEGORY
+
+    LaunchedEffect(isSelectedTab) {
         if (isSelectedTab) {
             BestCineTvRepository.ensureCatalogLoaded(forceRefresh = false)
-            if (uiState.selectedCategory == BESTCINE_TV_MATCHES_CATEGORY || !uiState.matchesState.hasLoadedOnce) {
-                BestCineTvRepository.ensureMatchesLoaded(forceRefresh = false)
-            }
         } else {
             if (uiState.isFullscreen) {
                 exitFullscreen()
@@ -265,6 +272,12 @@ internal fun BestCineTvScreen(
                 // mantendo o grupo selecionado para que ao voltar carregue na grade de canais do grupo!
                 BestCineTvRepository.closeEmbeddedPlayer()
             }
+        }
+    }
+
+    LaunchedEffect(isSelectedTab, isMatchesCategory) {
+        if (isSelectedTab && (isMatchesCategory || !uiState.matchesState.hasLoadedOnce)) {
+            BestCineTvRepository.ensureMatchesLoaded(forceRefresh = false)
         }
     }
 
@@ -309,11 +322,16 @@ internal fun BestCineTvScreen(
     ) {
         val q = uiState.categorySearchQuery.trim()
         if (q.isEmpty()) {
-            uiState.categories.map { category ->
-                if (category.name == BESTCINE_TV_MATCHES_CATEGORY) {
-                    category.copy(count = availableMatches.size)
-                } else {
-                    category
+            val existingMatches = uiState.categories.firstOrNull { it.name == BESTCINE_TV_MATCHES_CATEGORY }
+            if (existingMatches == null || existingMatches.count == availableMatches.size) {
+                uiState.categories
+            } else {
+                uiState.categories.map { category ->
+                    if (category.name == BESTCINE_TV_MATCHES_CATEGORY) {
+                        category.copy(count = availableMatches.size)
+                    } else {
+                        category
+                    }
                 }
             }
         } else {
@@ -369,7 +387,6 @@ internal fun BestCineTvScreen(
         }
     }
 
-    val isMatchesCategory = uiState.selectedCategory == BESTCINE_TV_MATCHES_CATEGORY
     val filteredMatches = remember(
         availableMatches,
         uiState.matchesState.selectedSportKey,
@@ -395,6 +412,7 @@ internal fun BestCineTvScreen(
 
     val filteredChannels = remember(
         uiState.channels,
+        uiState.channelsByCategory,
         uiState.selectedCategory,
         uiState.favoriteChannelIds,
         uiState.recentChannelIds,
@@ -405,6 +423,28 @@ internal fun BestCineTvScreen(
         val rightQuery = uiState.searchQuery.trim()
         val isFavoritesCategory = uiState.selectedCategory == BESTCINE_TV_FAVORITES_CATEGORY
         val isRecentsCategory = uiState.selectedCategory == BESTCINE_TV_RECENTS_CATEGORY
+
+        // Caminho rápido O(1) ao trocar de grupo sem busca ativa (evita varrer ~2.500 canais na UI Thread)
+        if (leftQuery.isEmpty() && rightQuery.isEmpty()) {
+            return@remember when {
+                uiState.selectedCategory == BESTCINE_TV_ALL_CATEGORY -> uiState.channels
+                isFavoritesCategory -> uiState.channels.filter { it.id in uiState.favoriteChannelIds }
+                isRecentsCategory -> {
+                    if (uiState.recentChannelIds.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val recentSet = uiState.recentChannelIds.toSet()
+                        val byId = uiState.channels
+                            .filter { it.id in recentSet }
+                            .associateBy { it.id }
+                        uiState.recentChannelIds.mapNotNull { byId[it] }
+                    }
+                }
+                else -> uiState.channelsByCategory[uiState.selectedCategory]
+                    ?: uiState.channels.filter { it.group.equals(uiState.selectedCategory, ignoreCase = true) }
+            }
+        }
+
         val recentRankById = if (isRecentsCategory) {
             uiState.recentChannelIds.withIndex().associate { (idx, id) -> id to idx }
         } else {
@@ -822,6 +862,7 @@ internal fun BestCineTvScreen(
                         isCompactMobile = isCompactMobile,
                         bottomOverlayPadding = bottomNavOverlayPadding,
                         epgBrtMinute = epgBrtMinute,
+                        selectedCategory = uiState.selectedCategory,
                         channels = filteredChannels.ifEmpty { uiState.channels },
                         favoriteChannelIds = uiState.favoriteChannelIds,
                         activeChannel = uiState.activeChannel!!,
@@ -1084,6 +1125,7 @@ private fun BestCineTvSplitPlayerLayout(
     isSelectedTab: Boolean,
     isFullscreen: Boolean,
     epgBrtMinute: Int,
+    selectedCategory: String,
     channels: List<BestCineTvChannel>,
     favoriteChannelIds: Set<String>,
     activeChannel: BestCineTvChannel,
@@ -1126,7 +1168,10 @@ private fun BestCineTvSplitPlayerLayout(
     var hasPlayedCurrentSource by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(false) }
 
     var controller by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf<PlayerEngineController?>(null) }
-    var snapshot by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(PlayerPlaybackSnapshot()) }
+    val snapshotState = remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(PlayerPlaybackSnapshot()) }
+    var isPlaying by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(false) }
+    var isLoading by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(true) }
+    var videoSize by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(IntSize.Zero) }
     var playerError by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf<String?>(null) }
     var isMuted by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableStateOf(PlayerResizeMode.Fit) }
@@ -1242,12 +1287,12 @@ private fun BestCineTvSplitPlayerLayout(
         }
     }
 
-    LaunchedEffect(partyState.party?.id, currentTvPartyMedia.key, snapshot.isPlaying, snapshot.isLoading, playerError) {
+    LaunchedEffect(partyState.party?.id, currentTvPartyMedia.key, isPlaying, isLoading, playerError) {
         val party = partyState.party ?: return@LaunchedEffect
         val status = when {
             playerError != null -> PartyMemberStatus.Browsing
-            snapshot.isLoading -> PartyMemberStatus.Buffering
-            snapshot.isPlaying -> PartyMemberStatus.Ready
+            isLoading -> PartyMemberStatus.Buffering
+            isPlaying -> PartyMemberStatus.Ready
             else -> PartyMemberStatus.Loading
         }
         PartyRepository.setLocalStatus(status, currentTvPartyMedia.key)
@@ -1367,7 +1412,7 @@ private fun BestCineTvSplitPlayerLayout(
             return@LaunchedEffect
         }
         delay(12_000L)
-        if (hasPlayedCurrentSource || snapshot.isPlaying || playerError != null) {
+        if (hasPlayedCurrentSource || isPlaying || playerError != null) {
             return@LaunchedEffect
         }
         val updatedFailed = failedSourceIndices + activeStreamIndex
@@ -1385,8 +1430,8 @@ private fun BestCineTvSplitPlayerLayout(
     }
 
     // Oculta o aviso de alternância assim que a nova fonte estabiliza em reprodução
-    LaunchedEffect(failoverStatusMessage, snapshot.isPlaying) {
-        if (failoverStatusMessage != null && snapshot.isPlaying) {
+    LaunchedEffect(failoverStatusMessage, isPlaying) {
+        if (failoverStatusMessage != null && isPlaying) {
             delay(2600L)
             failoverStatusMessage = null
         }
@@ -1394,8 +1439,8 @@ private fun BestCineTvSplitPlayerLayout(
 
     if (isSelectedTab && sourceUrl.isNotBlank()) {
         ManagePlayerPictureInPicture(
-            isPlaying = snapshot.isPlaying,
-            videoSize = IntSize(snapshot.videoWidth, snapshot.videoHeight),
+            isPlaying = isPlaying,
+            videoSize = videoSize,
         )
     }
 
@@ -1432,8 +1477,8 @@ private fun BestCineTvSplitPlayerLayout(
         controlsActivityTick += 1
     }
 
-    LaunchedEffect(snapshot.isPlaying, snapshot.isLoading) {
-        if (!snapshot.isPlaying || snapshot.isLoading) {
+    LaunchedEffect(isPlaying, isLoading) {
+        if (!isPlaying || isLoading) {
             playerControlsVisible = true
         }
     }
@@ -1442,10 +1487,10 @@ private fun BestCineTvSplitPlayerLayout(
     LaunchedEffect(
         playerControlsVisible,
         controlsActivityTick,
-        snapshot.isPlaying,
-        snapshot.isLoading,
+        isPlaying,
+        isLoading,
     ) {
-        if (!playerControlsVisible || !snapshot.isPlaying || snapshot.isLoading) {
+        if (!playerControlsVisible || !isPlaying || isLoading) {
             return@LaunchedEffect
         }
         delay(4500L)
@@ -1486,12 +1531,12 @@ private fun BestCineTvSplitPlayerLayout(
         themeAccentColor = "#1E6BFF",
         themeAccentStrongColor = "#4299FF",
         themeSelectedRingColor = "rgba(30, 107, 255, .38)",
-        isPlaying = snapshot.isPlaying && !isSwitchingChannel,
-        isLoading = snapshot.isLoading || isSwitchingChannel || (!hasPlayedCurrentSource && playerError == null),
+        isPlaying = isPlaying && !isSwitchingChannel,
+        isLoading = isLoading || isSwitchingChannel || (!hasPlayedCurrentSource && playerError == null),
         controlsVisible = playerControlsVisible || isSwitchingChannel,
-        durationMs = snapshot.durationMs,
-        positionMs = snapshot.positionMs,
-        bufferedPositionMs = snapshot.bufferedPositionMs,
+        durationMs = 0L,
+        positionMs = 0L,
+        bufferedPositionMs = 0L,
         showSources = false,
         showEpisodes = false,
         showExternalPlayer = false,
@@ -1552,139 +1597,18 @@ private fun BestCineTvSplitPlayerLayout(
                 enter = fadeIn(tween(200)) + expandHorizontally(tween(220, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(140)) + shrinkHorizontally(tween(220, easing = FastOutSlowInEasing)),
             ) {
-                Column(
-                    modifier = Modifier
-                        .width(channelListWidth)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF0D1422))
-                        .border(1.dp, Color(0xFF22314A).copy(alpha = 0.72f), RoundedCornerShape(14.dp))
-                        .padding(8.dp),
-                ) {
-                Text(
-                    text = "Canais do grupo (${channels.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.colors.textMuted,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                BestCineTvSplitChannelList(
+                    width = channelListWidth,
+                    selectedCategory = selectedCategory,
+                    channels = channels,
+                    activeChannelId = activeChannel.id,
+                    openingChannelId = openingChannelId,
+                    favoriteChannelIds = favoriteChannelIds,
+                    epgBrtMinute = epgBrtMinute,
+                    onSelectChannel = onSelectChannel,
+                    onToggleFavoriteChannel = onToggleFavoriteChannel,
                 )
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f), modifier = Modifier.padding(vertical = 4.dp))
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    items(channels, key = { it.id }) { channel ->
-                        val isActive = channel.id == activeChannel.id
-                        val isOpening = openingChannelId == channel.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    when {
-                                        isActive -> BestCineBranding.PrimaryBlue.copy(alpha = 0.24f)
-                                        else -> Color.Transparent
-                                    },
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isActive) BestCineBranding.PrimaryBlue else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp),
-                                )
-                                .clickable(enabled = openingChannelId == null) { onSelectChannel(channel) }
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF151E32)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (!channel.logoUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = channel.logoUrl,
-                                        contentDescription = channel.name,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(4.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.LiveTv,
-                                        contentDescription = null,
-                                        tint = BestCineBranding.PrimaryBlueBright,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = channel.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (isActive) Color.White else tokens.colors.textPrimary,
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val epgWindow = channel.epgWindow
-                                if (epgWindow != null) {
-                                    Text(
-                                        text = epgWindow.title,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isActive) BestCineBranding.PrimaryBlueBright else tokens.colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    BestCineEpgProgressBar(
-                                        startLabel = epgWindow.startLabel,
-                                        endLabel = epgWindow.endLabel,
-                                        progress = epgWindow.progressAtBrtMinute(epgBrtMinute),
-                                        compact = true,
-                                    )
-                                } else if (channel.epgFirstLine.isNotEmpty()) {
-                                    Text(
-                                        text = channel.epgFirstLine,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isActive) BestCineBranding.PrimaryBlueBright else tokens.colors.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-
-                            val isFavorite = channel.id in favoriteChannelIds
-                            IconButton(
-                                onClick = { onToggleFavoriteChannel(channel.id) },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                    contentDescription = if (isFavorite) "Remover favorito" else "Favoritar canal",
-                                    tint = if (isFavorite) Color(0xFFFFCA28) else Color.White.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-
-                            if (isOpening) {
-                                NuvioLoadingIndicator(size = 14.dp, color = BestCineBranding.PrimaryBlueBright)
-                            } else if (isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(BestCineBranding.PrimaryBlueBright),
-                                )
-                            }
-                        }
-                    }
-                }
             }
-        }
 
         // ============================================================
         // PLAYER EMBUTIDO (EXPANDE SUAVEMENTE IN-PLACE) + EPG COMPLETO
@@ -1805,16 +1729,15 @@ private fun BestCineTvSplitPlayerLayout(
                                 onBack = if (isFullscreen) onExitFullscreen else null,
                             )
                         } else if (isSelectedTab && sourceUrl.isNotBlank()) {
-                            key("${activeChannel.id}|$sourceUrl|$playbackRetryNonce") {
-                                PlatformPlayerSurface(
-                                    sourceUrl = sourceUrl,
-                                    sourceHeaders = requestHeaders,
-                                    sourceResponseHeaders = responseHeaders,
-                                    streamType = currentStream.streamType?.takeIf { it.isNotBlank() } ?: "live",
-                                    modifier = Modifier.fillMaxSize(),
-                                    playWhenReady = true,
-                                    resizeMode = if (animatedTvPartyInset > 0.dp) PlayerResizeMode.Fit else effectiveResizeMode,
-                                    playerControlsState = playerControlsState,
+                            BestCineTvPlayerSurfaceHost(
+                                surfaceKey = "${activeChannel.id}|$sourceUrl|$playbackRetryNonce",
+                                sourceUrl = sourceUrl,
+                                sourceHeaders = requestHeaders,
+                                sourceResponseHeaders = responseHeaders,
+                                streamType = currentStream.streamType?.takeIf { it.isNotBlank() } ?: "live",
+                                resizeMode = if (animatedTvPartyInset > 0.dp) PlayerResizeMode.Fit else effectiveResizeMode,
+                                baseControlsState = playerControlsState,
+                                snapshotState = snapshotState,
                                 onPlayerControlsEvent = { type, value ->
                                     when (type) {
                                         "cursorActivity" -> {
@@ -1823,7 +1746,7 @@ private fun BestCineTvSplitPlayerLayout(
                                             true
                                         }
                                         "hideChrome" -> {
-                                            if (snapshot.isPlaying && !snapshot.isLoading) {
+                                            if (isPlaying && !isLoading) {
                                                 playerControlsVisible = false
                                             }
                                             true
@@ -1891,7 +1814,7 @@ private fun BestCineTvSplitPlayerLayout(
                                             } else {
                                                 val c = controller
                                                 if (c != null) {
-                                                    if (snapshot.isPlaying) c.pause() else c.play()
+                                                    if (isPlaying) c.pause() else c.play()
                                                 }
                                                 playerControlsVisible = true
                                                 controlsActivityTick += 1
@@ -1945,10 +1868,15 @@ private fun BestCineTvSplitPlayerLayout(
                                     }
                                 },
                                 onSnapshot = { snap ->
-                                    snapshot = snap
+                                    snapshotState.value = snap
+                                    if (isPlaying != snap.isPlaying) isPlaying = snap.isPlaying
+                                    if (isLoading != snap.isLoading) isLoading = snap.isLoading
+                                    if (videoSize.width != snap.videoWidth || videoSize.height != snap.videoHeight) {
+                                        videoSize = IntSize(snap.videoWidth, snap.videoHeight)
+                                    }
                                     if (snap.isPlaying) {
-                                        playerError = null
-                                        hasPlayedCurrentSource = true
+                                        if (playerError != null) playerError = null
+                                        if (!hasPlayedCurrentSource) hasPlayedCurrentSource = true
                                         if (activeStreamIndex in failedSourceIndices) {
                                             failedSourceIndices = failedSourceIndices - activeStreamIndex
                                         }
@@ -1956,7 +1884,6 @@ private fun BestCineTvSplitPlayerLayout(
                                 },
                                 onError = { err -> playerError = err },
                             )
-                        }
                         if (playerError != null && hasUntriedFallbackSources && openingChannelId == null) {
                             Box(
                                 modifier = Modifier
@@ -2063,8 +1990,8 @@ private fun BestCineTvSplitPlayerLayout(
                                 programTitle = activeEpgDetails?.nowWindow?.title
                                     ?: activeChannel.epgWindow?.title
                                     ?: activeChannel.group,
-                                isPlaying = snapshot.isPlaying,
-                                isLoading = snapshot.isLoading,
+                                isPlaying = isPlaying,
+                                isLoading = isLoading,
                                 isMuted = isMuted,
                                 isFavorite = activeChannel.id in favoriteChannelIds,
                                 isCasting = castState.isCasting,
@@ -2092,7 +2019,7 @@ private fun BestCineTvSplitPlayerLayout(
                                 onTogglePlayPause = {
                                     val c = controller
                                     if (c != null) {
-                                        if (snapshot.isPlaying) c.pause() else c.play()
+                                        if (isPlaying) c.pause() else c.play()
                                     }
                                     playerControlsVisible = true
                                     controlsActivityTick += 1
@@ -2154,7 +2081,7 @@ private fun BestCineTvSplitPlayerLayout(
                             !isCastingNow &&
                             !isInPip &&
                             playerError == null &&
-                            (isSwitchingChannel || (!snapshot.isPlaying && (snapshot.isLoading || !hasPlayedCurrentSource))) &&
+                            (isSwitchingChannel || (!isPlaying && (isLoading || !hasPlayedCurrentSource))) &&
                             !(isFullscreen && playerControlsVisible && !isSwitchingChannel)
 
                         androidx.compose.animation.AnimatedVisibility(
@@ -2208,7 +2135,7 @@ private fun BestCineTvSplitPlayerLayout(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (!snapshot.isPlaying) {
+                                    if (!isPlaying) {
                                         NuvioLoadingIndicator(
                                             size = 14.dp,
                                             color = BestCineBranding.PrimaryBlueBright,
@@ -2366,13 +2293,13 @@ private fun BestCineTvSplitPlayerLayout(
                                             IconButton(
                                                 onClick = {
                                                     val c = controller ?: return@IconButton
-                                                    if (snapshot.isPlaying) c.pause() else c.play()
+                                                    if (isPlaying) c.pause() else c.play()
                                                 },
                                                 modifier = Modifier.size(29.dp),
                                             ) {
                                                 Icon(
-                                                    imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                    contentDescription = if (snapshot.isPlaying) "Pausar" else "Reproduzir",
+                                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                    contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
                                                     tint = BestCineBranding.PrimaryBlueBright,
                                                     modifier = Modifier.size(18.dp),
                                                 )
@@ -2502,13 +2429,13 @@ private fun BestCineTvSplitPlayerLayout(
                                         IconButton(
                                             onClick = {
                                                 val c = controller ?: return@IconButton
-                                                if (snapshot.isPlaying) c.pause() else c.play()
+                                                if (isPlaying) c.pause() else c.play()
                                             },
                                             modifier = Modifier.size(34.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (snapshot.isPlaying) "Pausar" else "Reproduzir",
+                                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
                                                 tint = BestCineBranding.PrimaryBlueBright,
                                                 modifier = Modifier.size(22.dp),
                                             )
@@ -2668,40 +2595,14 @@ private fun BestCineTvSplitPlayerLayout(
                                 }
 
                                 if (activeStreams.size > 1) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Fontes:",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = tokens.colors.textMuted,
-                                        )
-                                        activeStreams.forEachIndexed { idx, stream ->
-                                            val selected = idx == activeStreamIndex
-                                            val label = formatBestCineTvSourceLabel(stream, idx)
-                                            Surface(
-                                                onClick = { selectSourceManually(idx) },
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = if (selected) BestCineBranding.PrimaryBlue else Color.White.copy(alpha = 0.06f),
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (selected) BestCineBranding.PrimaryBlueBright else Color.White.copy(alpha = 0.10f),
-                                                ),
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (selected) Color.White else tokens.colors.textSecondary,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                )
-                                            }
-                                        }
-                                    }
+                                    BestCineTvSourcesStrip(
+                                        streams = activeStreams,
+                                        activeIndex = activeStreamIndex,
+                                        showPrefixLabel = true,
+                                        isFullscreenOverlay = false,
+                                        onSelectSource = { idx -> selectSourceManually(idx) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
                             }
                         }
@@ -2865,6 +2766,204 @@ private fun BestCineTvSplitPlayerLayout(
         onPauseLocalPlayback = { controller?.pause() },
         onDismiss = { showCastDialog = false },
     )
+}
+
+@Composable
+private fun BestCineTvPlayerSurfaceHost(
+    surfaceKey: String,
+    sourceUrl: String,
+    sourceHeaders: Map<String, String>,
+    sourceResponseHeaders: Map<String, String>,
+    streamType: String,
+    resizeMode: PlayerResizeMode,
+    baseControlsState: PlayerControlsState,
+    snapshotState: androidx.compose.runtime.State<PlayerPlaybackSnapshot>,
+    onPlayerControlsEvent: (String, Double) -> Boolean,
+    onPlayerControlsAction: (PlayerControlsAction) -> Boolean,
+    onControllerReady: (PlayerEngineController) -> Unit,
+    onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
+    onError: (String?) -> Unit,
+) {
+    // Isola as leituras de 250ms de positionMs/bufferedPositionMs aqui dentro para que
+    // o layout inteiro da aba TV (lista de canais, sidebar e EPG) não recomponha 4x/segundo.
+    val snap = snapshotState.value
+    val controlsWithTiming = baseControlsState.copy(
+        durationMs = snap.durationMs,
+        positionMs = snap.positionMs,
+        bufferedPositionMs = snap.bufferedPositionMs,
+    )
+    // Mantém o key completo por canal/fonte: no Desktop (PlayerEngine.desktop.kt) o
+    // DisposableEffect(sourceUrl) faz dispose do controller/overlay WebView2 e o
+    // LaunchedEffect(controller) captura a closure inicial de onSnapshot.
+    key(surfaceKey) {
+        PlatformPlayerSurface(
+            sourceUrl = sourceUrl,
+            sourceHeaders = sourceHeaders,
+            sourceResponseHeaders = sourceResponseHeaders,
+            streamType = streamType,
+            modifier = Modifier.fillMaxSize(),
+            playWhenReady = true,
+            resizeMode = resizeMode,
+            playerControlsState = controlsWithTiming,
+            onPlayerControlsEvent = onPlayerControlsEvent,
+            onPlayerControlsAction = onPlayerControlsAction,
+            onControllerReady = onControllerReady,
+            onSnapshot = onSnapshot,
+            onError = onError,
+        )
+    }
+}
+
+@Composable
+private fun BestCineTvSplitChannelList(
+    width: Dp,
+    selectedCategory: String,
+    channels: List<BestCineTvChannel>,
+    activeChannelId: String,
+    openingChannelId: String?,
+    favoriteChannelIds: Set<String>,
+    epgBrtMinute: Int,
+    onSelectChannel: (BestCineTvChannel) -> Unit,
+    onToggleFavoriteChannel: (String) -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val listState = rememberLazyListState()
+    LaunchedEffect(selectedCategory) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .width(width)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0D1422))
+            .border(1.dp, Color(0xFF22314A).copy(alpha = 0.72f), RoundedCornerShape(14.dp))
+            .padding(8.dp),
+    ) {
+        Text(
+            text = "Canais do grupo (${channels.size})",
+            style = MaterialTheme.typography.labelMedium,
+            color = tokens.colors.textMuted,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        HorizontalDivider(color = Color.White.copy(alpha = 0.07f), modifier = Modifier.padding(vertical = 4.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items(channels, key = { it.id }) { channel ->
+                val isActive = channel.id == activeChannelId
+                val isOpening = openingChannelId == channel.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isActive) BestCineBranding.PrimaryBlue.copy(alpha = 0.24f) else Color.Transparent,
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isActive) BestCineBranding.PrimaryBlue else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable(enabled = openingChannelId == null) { onSelectChannel(channel) }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF151E32)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!channel.logoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = channel.logoUrl,
+                                contentDescription = channel.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(4.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.LiveTv,
+                                contentDescription = null,
+                                tint = BestCineBranding.PrimaryBlueBright,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = channel.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isActive) Color.White else tokens.colors.textPrimary,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val epgWindow = channel.epgWindow
+                        if (epgWindow != null) {
+                            Text(
+                                text = epgWindow.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isActive) BestCineBranding.PrimaryBlueBright else tokens.colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            BestCineEpgProgressBar(
+                                startLabel = epgWindow.startLabel,
+                                endLabel = epgWindow.endLabel,
+                                progress = epgWindow.progressAtBrtMinute(epgBrtMinute),
+                                compact = true,
+                            )
+                        } else if (channel.epgFirstLine.isNotEmpty()) {
+                            Text(
+                                text = channel.epgFirstLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isActive) BestCineBranding.PrimaryBlueBright else tokens.colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    val isFavorite = channel.id in favoriteChannelIds
+                    IconButton(
+                        onClick = { onToggleFavoriteChannel(channel.id) },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = if (isFavorite) "Remover favorito" else "Favoritar canal",
+                            tint = if (isFavorite) Color(0xFFFFCA28) else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    if (isOpening) {
+                        NuvioLoadingIndicator(size = 14.dp, color = BestCineBranding.PrimaryBlueBright)
+                    } else if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(BestCineBranding.PrimaryBlueBright),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -3268,6 +3367,163 @@ private fun formatBestCineTvSourceLabel(stream: StreamItem?, index: Int): String
         ?: "Fonte ${index + 1}"
 
 @Composable
+private fun BestCineTvSourcesStrip(
+    streams: List<StreamItem>,
+    activeIndex: Int,
+    showPrefixLabel: Boolean,
+    isFullscreenOverlay: Boolean,
+    onSelectSource: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = MaterialTheme.nuvio
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val scrollStepPx = with(LocalDensity.current) { 220.dp.toPx() }
+    val dragState = rememberDraggableState { delta ->
+        scope.launch { scrollState.scrollBy(-delta) }
+    }
+
+    val hasOverflow = scrollState.maxValue > 0
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (showPrefixLabel) {
+            Text(
+                text = "Fontes:",
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.colors.textMuted,
+                maxLines = 1,
+            )
+        }
+
+        if (hasOverflow) {
+            val canBack = scrollState.canScrollBackward
+            Surface(
+                onClick = {
+                    if (canBack) {
+                        scope.launch {
+                            scrollState.animateScrollTo((scrollState.value - scrollStepPx.toInt()).coerceAtLeast(0))
+                        }
+                    }
+                },
+                enabled = canBack,
+                shape = CircleShape,
+                color = if (isFullscreenOverlay) {
+                    Color.Black.copy(alpha = if (canBack) 0.65f else 0.28f)
+                } else {
+                    Color.White.copy(alpha = if (canBack) 0.10f else 0.03f)
+                },
+                border = BorderStroke(1.dp, Color.White.copy(alpha = if (canBack) 0.18f else 0.06f)),
+                modifier = Modifier.size(26.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Ver fontes anteriores",
+                        tint = Color.White.copy(alpha = if (canBack) 1f else 0.28f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scrollState)
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    state = dragState,
+                )
+                .pointerInput(scrollState) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Scroll) {
+                                val change = event.changes.firstOrNull()
+                                if (change != null) {
+                                    val rawDelta = if (change.scrollDelta.x != 0f) change.scrollDelta.x else change.scrollDelta.y
+                                    if (rawDelta != 0f) {
+                                        change.consume()
+                                        scope.launch { scrollState.scrollBy(rawDelta * 64f) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            horizontalArrangement = Arrangement.spacedBy(if (isFullscreenOverlay) 6.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            streams.forEachIndexed { idx, stream ->
+                val selected = idx == activeIndex
+                val label = formatBestCineTvSourceLabel(stream, idx)
+                Surface(
+                    onClick = { onSelectSource(idx) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = when {
+                        selected -> BestCineBranding.PrimaryBlue
+                        isFullscreenOverlay -> Color.Black.copy(alpha = 0.55f)
+                        else -> Color.White.copy(alpha = 0.06f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            selected -> BestCineBranding.PrimaryBlueBright
+                            isFullscreenOverlay -> Color.White.copy(alpha = 0.20f)
+                            else -> Color.White.copy(alpha = 0.10f)
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = label,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected || isFullscreenOverlay) Color.White else tokens.colors.textSecondary,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        if (hasOverflow) {
+            val canNext = scrollState.canScrollForward
+            Surface(
+                onClick = {
+                    if (canNext) {
+                        scope.launch {
+                            scrollState.animateScrollTo((scrollState.value + scrollStepPx.toInt()).coerceAtMost(scrollState.maxValue))
+                        }
+                    }
+                },
+                enabled = canNext,
+                shape = CircleShape,
+                color = if (isFullscreenOverlay) {
+                    Color.Black.copy(alpha = if (canNext) 0.65f else 0.28f)
+                } else {
+                    Color.White.copy(alpha = if (canNext) 0.10f else 0.03f)
+                },
+                border = BorderStroke(1.dp, Color.White.copy(alpha = if (canNext) 0.18f else 0.06f)),
+                modifier = Modifier.size(26.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Ver mais fontes",
+                        tint = Color.White.copy(alpha = if (canNext) 1f else 0.28f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BestCineTvMobileFullscreenOverlay(
     channelName: String,
     programTitle: String,
@@ -3622,44 +3878,17 @@ private fun BestCineTvMobileFullscreenOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (activeStreams.size > 1) {
-                            activeStreams.forEachIndexed { idx, stream ->
-                                val selected = idx == activeStreamIndex
-                                val label = stream.name
-                                    ?.replace("\n", " ")
-                                    ?.trim()
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?: "Fonte ${idx + 1}"
-                                Surface(
-                                    onClick = { onSelectSourceIndex(idx) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) {
-                                        BestCineBranding.PrimaryBlue
-                                    } else {
-                                        Color.Black.copy(alpha = 0.55f)
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) BestCineBranding.PrimaryBlueBright else Color.White.copy(alpha = 0.20f),
-                                    ),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                }
-                            }
-                        }
+                    if (activeStreams.size > 1) {
+                        BestCineTvSourcesStrip(
+                            streams = activeStreams,
+                            activeIndex = activeStreamIndex,
+                            showPrefixLabel = false,
+                            isFullscreenOverlay = true,
+                            onSelectSource = onSelectSourceIndex,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
 
                     IconButton(

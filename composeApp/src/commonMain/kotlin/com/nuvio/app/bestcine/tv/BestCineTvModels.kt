@@ -181,6 +181,7 @@ data class BestCineTvUiState(
     val isLoadingCatalog: Boolean = false,
     val hasLoadedOnce: Boolean = false,
     val channels: List<BestCineTvChannel> = emptyList(),
+    val channelsByCategory: Map<String, List<BestCineTvChannel>> = emptyMap(),
     val categories: List<BestCineTvCategoryItem> = listOf(
         BestCineTvCategoryItem(BESTCINE_TV_ALL_CATEGORY, 0),
         BestCineTvCategoryItem(BESTCINE_TV_FAVORITES_CATEGORY, 0),

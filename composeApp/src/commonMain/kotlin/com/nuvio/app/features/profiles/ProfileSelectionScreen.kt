@@ -310,13 +310,13 @@ fun ProfileSelectionScreen(
                         .graphicsLayer { alpha = manageAlpha.value }
                         .clip(RoundedCornerShape(24.dp))
                         .background(
-                            if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                            else Color.Transparent,
+                            if (isEditMode) Color.White
+                            else Color(0xFF0F1522).copy(alpha = 0.72f),
                         )
                         .border(
                             width = 1.dp,
-                            color = if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                            color = if (isEditMode) Color.White
+                            else Color.White.copy(alpha = 0.18f),
                             shape = RoundedCornerShape(24.dp),
                         )
                         .clickable(enabled = interactionEnabled) {
@@ -335,8 +335,8 @@ fun ProfileSelectionScreen(
                             stringResource(Res.string.profile_manage_profiles)
                         },
                         style = MaterialTheme.typography.bodyLarge,
-                        color = if (isEditMode) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isEditMode) Color(0xFF0B0F17)
+                        else Color(0xFFF1F5F9),
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -448,6 +448,16 @@ private fun ProfileAvatarCard(
                 translationY = animOffset.value
             }
             .clip(profileShape)
+            .background(
+                if (isHovered) Color(0xFF141B29).copy(alpha = 0.72f)
+                else Color(0xFF0D121D).copy(alpha = 0.42f),
+            )
+            .border(
+                width = 1.dp,
+                color = if (isHovered) Color.White.copy(alpha = 0.28f)
+                else Color.White.copy(alpha = 0.08f),
+                shape = profileShape,
+            )
             .then(
                 if (isDesktop) {
                     Modifier.hoverable(interactionSource)
@@ -462,7 +472,7 @@ private fun ProfileAvatarCard(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(8.dp),
+            .padding(horizontal = 10.dp, vertical = 12.dp),
     ) {
         Box(
             modifier = Modifier.size(110.dp),

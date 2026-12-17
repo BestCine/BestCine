@@ -855,6 +855,7 @@ object BestCineAccountRepository {
         BestCineTvRepository.onAccountSessionChanged(syncNow = false)
         BestCinePlatformStorage.clearSession()
         _state.value = BestCineAccountUiState()
+        ProfileRepository.resetCloudSyncSession()
         AddonRepository.clearAddonsForBestCineLogout()
         // Mantém AuthRepository/ProfileStorage intactos para preservar os perfis locais do usuário ao relogar!
     }
@@ -904,6 +905,7 @@ object BestCineAccountRepository {
             statusMessage = null,
             errorMessage = banMessage,
         )
+        ProfileRepository.resetCloudSyncSession()
         AddonRepository.clearAddonsForBestCineLogout()
         NuvioToastController.show(banMessage)
     }
@@ -966,7 +968,9 @@ object BestCineAccountRepository {
 
     private fun ensureAppEntered() {
         val currentAuth = AuthRepository.state.value
-        if (currentAuth !is AuthState.Authenticated && !AuthRepository.hasStoredNuvioTrackingSession()) {
+        if (AuthRepository.hasStoredNuvioTrackingSession()) {
+            AuthRepository.restoreAnonymousIfNotAuthenticated()
+        } else if (currentAuth !is AuthState.Authenticated) {
             AuthRepository.signInAnonymously()
         }
     }

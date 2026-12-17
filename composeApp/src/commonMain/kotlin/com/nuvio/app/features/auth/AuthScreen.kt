@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -37,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -63,8 +65,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -86,11 +90,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.bestcine.BestCineBranding
 import com.nuvio.app.bestcine.BestCineQrCodeView
+import com.nuvio.app.bestcine.BestCineWhitePlexusBackground
 import com.nuvio.app.rememberIsAndroidTv
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.DeviceLinkAuthRepository
 import com.nuvio.app.core.auth.DeviceLinkAuthState
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.features.settings.AppBrandWordmark
 import kotlin.math.abs
 import kotlin.math.cos
@@ -116,19 +122,19 @@ import nuvio.composeapp.generated.resources.compose_auth_terms_prefix
 import nuvio.composeapp.generated.resources.compose_auth_welcome_back
 import org.jetbrains.compose.resources.stringResource
 
-internal val AuthTextPrimary = Color(0xFFF5F7F8)
-internal val AuthTextSecondary = Color(0xFF969CA3)
-private val AuthTextMuted = Color(0xFF6E7178)
-private val AuthPrimaryButtonBackground = Color(0xFFF5F5F5)
-private val AuthPrimaryButtonText = Color(0xFF111111)
-internal val AuthFieldBackground = Color.White.copy(alpha = 0.04f)
-private val AuthFieldBackgroundMobile = Color.White.copy(alpha = 0.035f)
-internal val AuthFieldBorder = Color.White.copy(alpha = 0.08f)
-private val AuthPaneBackground = Color.White.copy(alpha = 0.022f)
-private val AuthPaneBorder = Color.White.copy(alpha = 0.07f)
-private val AuthDividerColor = Color.White.copy(alpha = 0.10f)
-private val AuthSecondaryButtonBackground = Color.White.copy(alpha = 0.05f)
-private val AuthSecondaryButtonBorder = Color.White.copy(alpha = 0.09f)
+internal val AuthTextPrimary = Color(0xFFF5F7FA)
+internal val AuthTextSecondary = Color(0xFFA0A8B5)
+private val AuthTextMuted = Color(0xFF6E7684)
+private val AuthPrimaryButtonBackground = Color(0xFFFFFFFF)
+private val AuthPrimaryButtonText = Color(0xFF0B0F17)
+internal val AuthFieldBackground = Color(0xFF0F1522).copy(alpha = 0.78f)
+private val AuthFieldBackgroundMobile = Color(0xFF0F1522).copy(alpha = 0.80f)
+internal val AuthFieldBorder = Color.White.copy(alpha = 0.14f)
+private val AuthPaneBackground = Color(0xFF0D121D).copy(alpha = 0.80f)
+private val AuthPaneBorder = Color.White.copy(alpha = 0.14f)
+private val AuthDividerColor = Color.White.copy(alpha = 0.12f)
+private val AuthSecondaryButtonBackground = Color.White.copy(alpha = 0.07f)
+private val AuthSecondaryButtonBorder = Color.White.copy(alpha = 0.16f)
 
 private data class AuthFormMetrics(
     val fieldHeight: Dp,
@@ -248,7 +254,7 @@ fun AuthScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(BestCineBranding.DeepNightBackground)
             .pointerInput(emailFieldBounds, passwordFieldBounds) {
                 awaitEachGesture {
                     val down = awaitFirstDown(
@@ -275,6 +281,10 @@ fun AuthScreen(
                     .fillMaxSize()
                     .authGradientBackground(largeScreen = largeScreen),
             ) {
+                BestCineWhitePlexusBackground(
+                    intensity = if (largeScreen) 1.0f else 0.85f,
+                    modifier = Modifier.fillMaxSize(),
+                )
                 if (largeScreen) {
                     val largeScale = largeAuthScale(screenWidth)
                     val formPaneWidth = (screenWidth * 0.30f).coerceIn(460.dp * largeScale, 720.dp * largeScale)
@@ -451,53 +461,89 @@ private fun AuthMobileLayout(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 342.dp)
+                .widthIn(max = 380.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AuthBrandLockup(logoHeight = 38.dp)
 
-            Spacer(modifier = Modifier.height(64.dp))
+            Spacer(modifier = Modifier.height(34.dp))
 
-            AuthHeading(
-                isSignUp = isSignUp,
-                headingStyle = MaterialTheme.typography.headlineLarge.copy(
-                    color = AuthTextPrimary,
-                    fontSize = 28.sp,
-                    lineHeight = 31.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                subtitleStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = AuthTextSecondary,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.Normal,
-                ),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF141B29).copy(alpha = 0.88f),
+                                Color(0xFF0A0E17).copy(alpha = 0.94f),
+                            ),
+                        ),
+                    )
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)), RoundedCornerShape(24.dp)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.42f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AuthHeading(
+                        isSignUp = isSignUp,
+                        headingStyle = MaterialTheme.typography.headlineLarge.copy(
+                            color = AuthTextPrimary,
+                            fontSize = 25.sp,
+                            lineHeight = 29.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        subtitleStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = AuthTextSecondary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                    )
 
-            Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
-            AuthForm(
-                isSignUp = isSignUp,
-                email = email,
-                password = password,
-                passwordVisible = passwordVisible,
-                isLoading = isLoading,
-                authError = authError,
-                deviceLinkAuthState = deviceLinkAuthState,
-                deviceLinkEnabled = deviceLinkEnabled,
-                metrics = MobileAuthFormMetrics,
-                onEmailChange = onEmailChange,
-                onPasswordChange = onPasswordChange,
-                onPasswordVisibilityToggle = onPasswordVisibilityToggle,
-                onSubmit = onSubmit,
-                onToggleAuthMode = onToggleAuthMode,
-                onContinueWithoutAccount = onContinueWithoutAccount,
-                onStartDeviceLink = onStartDeviceLink,
-                onCancelDeviceLink = onCancelDeviceLink,
-                onEmailBoundsChange = onEmailBoundsChange,
-                onPasswordBoundsChange = onPasswordBoundsChange,
-            )
+                    AuthForm(
+                        isSignUp = isSignUp,
+                        email = email,
+                        password = password,
+                        passwordVisible = passwordVisible,
+                        isLoading = isLoading,
+                        authError = authError,
+                        deviceLinkAuthState = deviceLinkAuthState,
+                        deviceLinkEnabled = deviceLinkEnabled,
+                        metrics = MobileAuthFormMetrics,
+                        onEmailChange = onEmailChange,
+                        onPasswordChange = onPasswordChange,
+                        onPasswordVisibilityToggle = onPasswordVisibilityToggle,
+                        onSubmit = onSubmit,
+                        onToggleAuthMode = onToggleAuthMode,
+                        onContinueWithoutAccount = onContinueWithoutAccount,
+                        onStartDeviceLink = onStartDeviceLink,
+                        onCancelDeviceLink = onCancelDeviceLink,
+                        onEmailBoundsChange = onEmailBoundsChange,
+                        onPasswordBoundsChange = onPasswordBoundsChange,
+                    )
+                }
+            }
         }
     }
 }
@@ -544,90 +590,164 @@ private fun AuthLargeLayout(
                 contentDescription = null,
                 modifier = Modifier.height(60.dp * scale),
             )
-            Spacer(modifier = Modifier.height(32.dp * scale))
+            Spacer(modifier = Modifier.height(22.dp * scale))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(Color.White),
+                )
+                Text(
+                    text = "${BestCineBranding.APP_NAME} Cloud",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = AuthTextPrimary.copy(alpha = 0.90f),
+                        fontSize = (11.5f * scale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp * scale))
             Text(
                 text = stringResource(Res.string.compose_auth_tagline),
-                modifier = Modifier.widthIn(max = 440.dp * scale),
+                modifier = Modifier.widthIn(max = 460.dp * scale),
                 style = MaterialTheme.typography.displayLarge.copy(
                     color = AuthTextPrimary,
                     fontSize = (40f * scale).sp,
                     lineHeight = (45f * scale).sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                 ),
             )
-            Spacer(modifier = Modifier.height(18.dp * scale))
+            Spacer(modifier = Modifier.height(16.dp * scale))
             Text(
                 text = stringResource(Res.string.compose_auth_sign_up_subtitle),
-                modifier = Modifier.widthIn(max = 400.dp * scale),
+                modifier = Modifier.widthIn(max = 420.dp * scale),
                 style = MaterialTheme.typography.bodyLarge.copy(
                     color = AuthTextSecondary,
-                    fontSize = (17f * scale).sp,
-                    lineHeight = (26f * scale).sp,
+                    fontSize = (16f * scale).sp,
+                    lineHeight = (24f * scale).sp,
                     fontWeight = FontWeight.Normal,
                 ),
             )
+            Spacer(modifier = Modifier.height(24.dp * scale))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf("Sync Nativo", "Multi-Perfis", "Watch Party").forEach { tag ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0F1522).copy(alpha = 0.72f))
+                            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = tag,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = AuthTextPrimary.copy(alpha = 0.90f),
+                                fontSize = (12f * scale).sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                    }
+                }
+            }
         }
 
         Box(
             modifier = Modifier
                 .width(formPaneWidth)
                 .fillMaxHeight()
-                .background(AuthPaneBackground)
-                .drawBehind {
-                    drawLine(
-                        color = AuthPaneBorder,
-                        start = Offset(0f, 0f),
-                        end = Offset(0f, size.height),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-                },
+                .padding(end = brandHorizontalPadding * 0.65f, top = 28.dp, bottom = 28.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
+            val cardShape = RoundedCornerShape(26.dp)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = formHorizontalPadding),
+                    .widthIn(max = 460.dp * scale)
+                    .clip(cardShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF141B29).copy(alpha = 0.88f),
+                                Color(0xFF0A0E17).copy(alpha = 0.94f),
+                            ),
+                        ),
+                    )
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)), cardShape),
             ) {
-                AuthHeading(
-                    isSignUp = isSignUp,
-                    headingStyle = MaterialTheme.typography.headlineLarge.copy(
-                        color = AuthTextPrimary,
-                        fontSize = (30f * scale).sp,
-                        lineHeight = (33f * scale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    subtitleStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = AuthTextSecondary,
-                        fontSize = (15f * scale).sp,
-                        lineHeight = (21f * scale).sp,
-                        fontWeight = FontWeight.Normal,
-                    ),
+                // Reflexo acetinado branco no topo do card (mesmo acabamento do site)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.45f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
                 )
 
-                Spacer(modifier = Modifier.height(32.dp * scale))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp * scale, vertical = 32.dp * scale),
+                ) {
+                    AuthHeading(
+                        isSignUp = isSignUp,
+                        headingStyle = MaterialTheme.typography.headlineLarge.copy(
+                            color = AuthTextPrimary,
+                            fontSize = (26f * scale).sp,
+                            lineHeight = (31f * scale).sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        subtitleStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = AuthTextSecondary,
+                            fontSize = (14f * scale).sp,
+                            lineHeight = (20f * scale).sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                    )
 
-                AuthForm(
-                    isSignUp = isSignUp,
-                    email = email,
-                    password = password,
-                    passwordVisible = passwordVisible,
-                    isLoading = isLoading,
-                    authError = authError,
-                    deviceLinkAuthState = deviceLinkAuthState,
-                    deviceLinkEnabled = deviceLinkEnabled,
-                    metrics = formMetrics,
-                    scale = scale,
-                    onEmailChange = onEmailChange,
-                    onPasswordChange = onPasswordChange,
-                    onPasswordVisibilityToggle = onPasswordVisibilityToggle,
-                    onSubmit = onSubmit,
-                    onToggleAuthMode = onToggleAuthMode,
-                    onContinueWithoutAccount = onContinueWithoutAccount,
-                    onStartDeviceLink = onStartDeviceLink,
-                    onCancelDeviceLink = onCancelDeviceLink,
-                    onEmailBoundsChange = onEmailBoundsChange,
-                    onPasswordBoundsChange = onPasswordBoundsChange,
-                )
+                    Spacer(modifier = Modifier.height(24.dp * scale))
+
+                    AuthForm(
+                        isSignUp = isSignUp,
+                        email = email,
+                        password = password,
+                        passwordVisible = passwordVisible,
+                        isLoading = isLoading,
+                        authError = authError,
+                        deviceLinkAuthState = deviceLinkAuthState,
+                        deviceLinkEnabled = deviceLinkEnabled,
+                        metrics = formMetrics,
+                        scale = scale,
+                        onEmailChange = onEmailChange,
+                        onPasswordChange = onPasswordChange,
+                        onPasswordVisibilityToggle = onPasswordVisibilityToggle,
+                        onSubmit = onSubmit,
+                        onToggleAuthMode = onToggleAuthMode,
+                        onContinueWithoutAccount = onContinueWithoutAccount,
+                        onStartDeviceLink = onStartDeviceLink,
+                        onCancelDeviceLink = onCancelDeviceLink,
+                        onEmailBoundsChange = onEmailBoundsChange,
+                        onPasswordBoundsChange = onPasswordBoundsChange,
+                    )
+                }
             }
         }
     }
@@ -741,10 +861,10 @@ private fun AuthForm(
             shape = RoundedCornerShape(16.dp),
             contentPadding = PaddingValues(0.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = BestCineBranding.PrimaryBlue,
-                contentColor = Color.White,
-                disabledContainerColor = BestCineBranding.PrimaryBlue.copy(alpha = 0.55f),
-                disabledContentColor = Color.White.copy(alpha = 0.7f),
+                containerColor = AuthPrimaryButtonBackground,
+                contentColor = AuthPrimaryButtonText,
+                disabledContainerColor = AuthPrimaryButtonBackground.copy(alpha = 0.65f),
+                disabledContentColor = AuthPrimaryButtonText.copy(alpha = 0.7f),
             ),
         ) {
             if (bestCineState.isLoggingIn || bestCineState.isSyncingManifest) {
@@ -752,7 +872,7 @@ private fun AuthForm(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    NuvioLoadingIndicator(size = 18.dp, color = Color.White)
+                    NuvioLoadingIndicator(size = 18.dp, color = AuthPrimaryButtonText)
                     Text(
                         text = if (bestCineState.isSyncingManifest) {
                             "Carregando catálogos..."
@@ -762,20 +882,31 @@ private fun AuthForm(
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = (15f * scale).sp,
                             lineHeight = (21f * scale).sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                         ),
                     )
                 }
             } else {
-                Text(
-                    text = "Entrar com Google (${BestCineBranding.APP_NAME})",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = (15f * scale).sp,
-                        lineHeight = (21f * scale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    textAlign = TextAlign.Center,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Icon(
+                        imageVector = BestCineGoogleLogoVector,
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(20.dp * scale),
+                    )
+                    Text(
+                        text = "Entrar com o Google",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = (15f * scale).sp,
+                            lineHeight = (21f * scale).sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
 
@@ -819,6 +950,7 @@ private fun AuthForm(
         if (!showQrLogin) {
             AuthSecondaryButton(
                 text = "Conectar por QR Code",
+                icon = Icons.Rounded.QrCode2,
                 enabled = !busy,
                 height = metrics.secondaryHeight,
                 scale = scale,
@@ -969,19 +1101,69 @@ private fun AuthForm(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "Acesso exclusivo com sua conta Google vinculada ao ${BestCineBranding.APP_NAME}.",
-            modifier = Modifier.fillMaxWidth(),
-            style = MaterialTheme.typography.bodyMedium.copy(
-                color = AuthTextMuted,
-                fontSize = (13f * scale).sp,
-                lineHeight = (18f * scale).sp,
-                fontWeight = FontWeight.Normal,
-            ),
-            textAlign = TextAlign.Center,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.04f))
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text = "Conecte sua conta Google vinculada ao ${BestCineBranding.APP_NAME} para sincronizar perfis, continuar assistindo, favoritos e preferências automaticamente.",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = AuthTextSecondary,
+                    fontSize = (12f * scale).sp,
+                    lineHeight = (17f * scale).sp,
+                ),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.10f)),
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF34D399)),
+                )
+                Text(
+                    text = "Conexão segura OAuth 2.0",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = AuthTextSecondary,
+                        fontSize = (11.5f * scale).sp,
+                    ),
+                )
+            }
+            Text(
+                text = "v${AppVersionConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = AuthTextMuted,
+                    fontSize = (11.5f * scale).sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+            )
+        }
     }
 }
 
@@ -1246,6 +1428,7 @@ internal fun AuthSecondaryButton(
     enabled: Boolean,
     height: Dp,
     scale: Float,
+    icon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
     Button(
@@ -1264,16 +1447,89 @@ internal fun AuthSecondaryButton(
             disabledContentColor = AuthTextPrimary.copy(alpha = 0.55f),
         ),
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = (15f * scale).sp,
-                lineHeight = (21f * scale).sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            textAlign = TextAlign.Center,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = AuthTextPrimary.copy(alpha = 0.9f),
+                    modifier = Modifier.size(19.dp * scale),
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = (14.5f * scale).sp,
+                    lineHeight = (21f * scale).sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                textAlign = TextAlign.Center,
+            )
+        }
     }
+}
+
+private val BestCineGoogleLogoVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "GoogleLogoColor",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        // Azul (#4285F4)
+        path(fill = SolidColor(Color(0xFF4285F4)), pathFillType = PathFillType.NonZero) {
+            moveTo(22.56f, 12.25f)
+            curveTo(22.56f, 11.47f, 22.49f, 10.72f, 22.36f, 10.0f)
+            horizontalLineTo(12.0f)
+            verticalLineTo(14.26f)
+            horizontalLineTo(17.92f)
+            curveTo(17.66f, 15.63f, 16.88f, 16.79f, 15.71f, 17.57f)
+            verticalLineTo(20.34f)
+            horizontalLineTo(19.28f)
+            curveTo(21.36f, 18.42f, 22.56f, 15.60f, 22.56f, 12.25f)
+            close()
+        }
+        // Verde (#34A853)
+        path(fill = SolidColor(Color(0xFF34A853)), pathFillType = PathFillType.NonZero) {
+            moveTo(12.0f, 23.0f)
+            curveTo(14.97f, 23.0f, 17.46f, 22.02f, 19.28f, 20.34f)
+            lineTo(15.71f, 17.57f)
+            curveTo(14.73f, 18.23f, 13.48f, 18.63f, 12.0f, 18.63f)
+            curveTo(9.14f, 18.63f, 6.71f, 16.70f, 5.84f, 14.10f)
+            horizontalLineTo(2.18f)
+            verticalLineTo(16.94f)
+            curveTo(3.99f, 20.53f, 7.70f, 23.0f, 12.0f, 23.0f)
+            close()
+        }
+        // Amarelo (#FBBC05)
+        path(fill = SolidColor(Color(0xFFFBBC05)), pathFillType = PathFillType.NonZero) {
+            moveTo(5.84f, 14.09f)
+            curveTo(5.62f, 13.43f, 5.49f, 12.73f, 5.49f, 12.0f)
+            curveTo(5.49f, 11.27f, 5.62f, 10.57f, 5.84f, 9.91f)
+            verticalLineTo(7.06f)
+            horizontalLineTo(2.18f)
+            curveTo(1.43f, 8.55f, 1.0f, 10.22f, 1.0f, 12.0f)
+            curveTo(1.0f, 13.78f, 1.43f, 15.45f, 2.18f, 16.94f)
+            lineTo(5.03f, 14.72f)
+            lineTo(5.84f, 14.09f)
+            close()
+        }
+        // Vermelho (#EA4335)
+        path(fill = SolidColor(Color(0xFFEA4335)), pathFillType = PathFillType.NonZero) {
+            moveTo(12.0f, 5.38f)
+            curveTo(13.62f, 5.38f, 15.06f, 5.94f, 16.21f, 7.02f)
+            lineTo(19.36f, 3.87f)
+            curveTo(17.45f, 2.09f, 14.97f, 1.0f, 12.0f, 1.0f)
+            curveTo(7.70f, 1.0f, 3.99f, 3.47f, 2.18f, 7.06f)
+            lineTo(5.84f, 9.90f)
+            curveTo(6.71f, 7.30f, 9.14f, 5.38f, 12.0f, 5.38f)
+            close()
+        }
+    }.build()
 }
 
 private fun Modifier.authGradientBackground(largeScreen: Boolean): Modifier = drawWithCache {

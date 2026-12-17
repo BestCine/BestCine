@@ -106,4 +106,105 @@ class ProfileSelectionRoutingTest {
             assertEquals(listOf(if (pinEnabled) "pin" else "select"), requests)
         }
     }
+
+    @Test
+    fun `fresh install login awaits cloud profiles before gate decision`() {
+        val singleLocalDefault = listOf(NuvioProfile(id = "local_profile_1", profileIndex = 1, name = "Principal"))
+        assertEquals(
+            true,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = true,
+                isOffline = false,
+                comingFromAuth = true,
+                hasPulledCloudProfilesForUser = false,
+                cachedProfiles = singleLocalDefault,
+            ),
+        )
+    }
+
+    @Test
+    fun `login from auth awaits cloud profiles even if previous cache had multiple profiles`() {
+        val twoCachedProfiles = listOf(
+            NuvioProfile(profileIndex = 1, name = "A"),
+            NuvioProfile(profileIndex = 2, name = "B"),
+        )
+        assertEquals(
+            true,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = true,
+                isOffline = false,
+                comingFromAuth = true,
+                hasPulledCloudProfilesForUser = false,
+                cachedProfiles = twoCachedProfiles,
+            ),
+        )
+    }
+
+    @Test
+    fun `cold start with one cached profile awaits cloud pull to detect remote profiles or pin`() {
+        val singleCached = listOf(NuvioProfile(profileIndex = 1, name = "Principal"))
+        assertEquals(
+            true,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = true,
+                isOffline = false,
+                comingFromAuth = false,
+                hasPulledCloudProfilesForUser = false,
+                cachedProfiles = singleCached,
+            ),
+        )
+    }
+
+    @Test
+    fun `cold start with multiple cached profiles does not block startup`() {
+        val twoCachedProfiles = listOf(
+            NuvioProfile(profileIndex = 1, name = "Principal"),
+            NuvioProfile(profileIndex = 2, name = "Kids"),
+        )
+        assertEquals(
+            false,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = true,
+                isOffline = false,
+                comingFromAuth = false,
+                hasPulledCloudProfilesForUser = false,
+                cachedProfiles = twoCachedProfiles,
+            ),
+        )
+    }
+
+    @Test
+    fun `offline or already pulled skips blocking wait`() {
+        val singleLocalDefault = listOf(NuvioProfile(profileIndex = 1, name = "Principal"))
+        assertEquals(
+            false,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = true,
+                isOffline = true,
+                comingFromAuth = true,
+                hasPulledCloudProfilesForUser = false,
+                cachedProfiles = singleLocalDefault,
+            ),
+        )
+        assertEquals(
+            false,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = true,
+                isOffline = false,
+                comingFromAuth = true,
+                hasPulledCloudProfilesForUser = true,
+                cachedProfiles = singleLocalDefault,
+            ),
+        )
+        assertEquals(
+            false,
+            shouldAwaitCloudProfilesBeforeGate(
+                isAuthenticatedCloudAccount = false,
+                isOffline = false,
+                comingFromAuth = true,
+                hasPulledCloudProfilesForUser = false,
+                cachedProfiles = singleLocalDefault,
+            ),
+        )
+    }
 }
