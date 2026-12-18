@@ -5,13 +5,19 @@ import com.nuvio.app.bestcine.catalog.BestCineStreamingCatalogs
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.features.collection.CollectionRepository
+import com.nuvio.app.features.collection.CollectionSource
+import com.nuvio.app.features.collection.TmdbCollectionMediaType
+import com.nuvio.app.features.collection.TmdbCollectionSort
 import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
+import com.nuvio.app.features.collection.TmdbCollectionSourceType
 import com.nuvio.app.features.collection.catalogRouteKey
+import com.nuvio.app.features.home.BUILTIN_CINEMETA_MANIFEST_URL
+import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import com.nuvio.app.features.home.filterReleasedItems
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.servers.ServerCatalog
 import com.nuvio.app.features.servers.serverMessage
-import com.nuvio.app.features.home.HomeCatalogSettingsRepository
-import com.nuvio.app.features.home.filterReleasedItems
+import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlinx.coroutines.CancellationException
@@ -142,9 +148,11 @@ object CatalogRepository {
         )
 
         activeJob = scope.launch {
+            var usedTmdbParentalFilter = false
             runCatching {
                 when (val target = request.target) {
                     is CatalogTarget.Addon -> if (BestCineStreamingCatalogs.isStreamingManifestUrl(target.manifestUrl)) {
+                        usedTmdbParentalFilter = true
                         BestCineStreamingCatalogs.fetchCatalogPage(
                             catalogId = target.catalogId,
                             type = target.contentType,
@@ -152,20 +160,32 @@ object CatalogRepository {
                             forceRefresh = forceRefresh,
                         )
                     } else {
-                        fetchCatalogPage(
-                            manifestUrl = target.manifestUrl,
-                            type = target.contentType,
-                            catalogId = target.catalogId,
-                            genre = target.genre,
-                            skip = requestedSkip.takeIf { it > 0 },
-                            forceRefresh = forceRefresh,
+                        val localizedPopular = fetchLocalizedBuiltinPopularPageOrNull(
+                            target = target,
+                            page = requestedSkip.takeIf { it > 0 } ?: 1,
                         )
+                        if (localizedPopular != null) {
+                            usedTmdbParentalFilter = true
+                            localizedPopular
+                        } else {
+                            fetchCatalogPage(
+                                manifestUrl = target.manifestUrl,
+                                type = target.contentType,
+                                catalogId = target.catalogId,
+                                genre = target.genre,
+                                skip = requestedSkip.takeIf { it > 0 },
+                                forceRefresh = forceRefresh,
+                            )
+                        }
                     }
 
-                    is CatalogTarget.CollectionSource -> fetchCollectionSourcePage(
-                        target = target,
-                        page = requestedSkip.takeIf { it > 0 } ?: 1,
-                    )
+                    is CatalogTarget.CollectionSource -> {
+                        usedTmdbParentalFilter = true
+                        fetchCollectionSourcePage(
+                            target = target,
+                            page = requestedSkip.takeIf { it > 0 } ?: 1,
+                        )
+                    }
 
                     is CatalogTarget.Server -> ServerCatalog.page(target, skip = requestedSkip)
 
@@ -176,12 +196,10 @@ object CatalogRepository {
                     if (activeRequest != request) return@fold
 
                     val ageLimit = BestCineParentalControl.activeAgeLimit()
-                    val isNativeStreaming = request.target is CatalogTarget.Addon &&
-                        BestCineStreamingCatalogs.isStreamingManifestUrl(request.target.manifestUrl)
                     val filteredPageItems = BestCineParentalControl.filterMetaPreviews(
                         items = page.items,
                         ageLimit = ageLimit,
-                        strictUnknownRating = ageLimit.maxAge <= 10 && !isNativeStreaming,
+                        strictUnknownRating = ageLimit.maxAge <= 10 && !usedTmdbParentalFilter,
                     )
                     val mergedItems = if (reset) {
                         dedupeCatalogItems(filteredPageItems)
@@ -238,6 +256,25 @@ private fun CatalogPage.withUnreleasedFilter(hideUnreleasedContent: Boolean): Ca
     if (!hideUnreleasedContent) return this
     val filteredItems = items.filterReleasedItems(CurrentDateProvider.todayIsoDate())
     return if (filteredItems.size == items.size) this else copy(items = filteredItems)
+}
+
+private suspend fun fetchLocalizedBuiltinPopularPageOrNull(
+    target: CatalogTarget.Addon,
+    page: Int,
+): CatalogPage? {
+    if (target.manifestUrl != BUILTIN_CINEMETA_MANIFEST_URL ||
+        !target.catalogId.equals("top", ignoreCase = true) ||
+        !target.genre.isNullOrBlank()
+    ) {
+        return null
+    }
+    val tmdbSettings = TmdbSettingsRepository.snapshot()
+    if (!tmdbSettings.enabled || TmdbSettingsRepository.effectiveApiKey().isBlank()) return null
+    val isSeries = target.contentType.equals("series", ignoreCase = true)
+    val source = BestCineStreamingCatalogs.buildBuiltinPopularSource(isSeries = isSeries)
+    return runCatching {
+        TmdbCollectionSourceResolver.resolve(source = source, page = page)
+    }.getOrNull()?.takeIf { it.items.isNotEmpty() }
 }
 
 private suspend fun fetchCollectionSourcePage(

@@ -115,6 +115,29 @@ class PartyChatTest {
     }
 
     @Test
+    fun systemMessagesNeverMergeIntoNeighboringUserGroups() {
+        val messages = listOf(
+            sent(1, memberId = "b"),
+            PartyChatMessage(
+                key = "id:2",
+                id = 2,
+                memberId = "system",
+                name = "Sala",
+                avatarUrl = null,
+                avatarColor = null,
+                body = "Cleia entrou na sala",
+                sentAt = 1_002_000L,
+                mine = false,
+                isSystem = true,
+            ),
+            sent(3, memberId = "b"),
+        )
+        val rows = partyChatRows(messages)
+        assertEquals(listOf(true, true, true), rows.map { it.startsGroup })
+        assertEquals(listOf(true, true, true), rows.map { it.endsGroup })
+    }
+
+    @Test
     fun timeLabelShowsOnFirstMessageAndAfterLongGaps() {
         val start = 5_000_000L
         val messages = listOf(

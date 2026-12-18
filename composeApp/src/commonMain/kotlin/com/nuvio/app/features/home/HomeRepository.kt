@@ -405,17 +405,8 @@ object HomeRepository {
         if (manifestUrl != BUILTIN_CINEMETA_MANIFEST_URL) return null
         val tmdbSettings = TmdbSettingsRepository.snapshot()
         if (!tmdbSettings.enabled || TmdbSettingsRepository.effectiveApiKey().isBlank()) return null
-        val mediaType = if (type.equals("series", ignoreCase = true)) {
-            TmdbCollectionMediaType.TV
-        } else {
-            TmdbCollectionMediaType.MOVIE
-        }
-        val source = CollectionSource(
-            provider = "tmdb",
-            tmdbSourceType = TmdbCollectionSourceType.DISCOVER.name,
-            mediaType = mediaType.value,
-            sortBy = TmdbCollectionSort.POPULAR_DESC.value,
-        )
+        val isSeries = type.equals("series", ignoreCase = true)
+        val source = BestCineStreamingCatalogs.buildBuiltinPopularSource(isSeries = isSeries)
         return runCatching {
             val maxPages = if (isDesktop) 2 else 1
             var merged = emptyList<MetaPreview>()

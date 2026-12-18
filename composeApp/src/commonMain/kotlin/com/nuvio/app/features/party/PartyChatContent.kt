@@ -115,14 +115,18 @@ internal fun partyChatRows(messages: List<PartyChatMessage>): List<PartyChatRow>
         val nextShowsTime = next != null && next.sentAt - message.sentAt > TIME_GAP_MS
         PartyChatRow(
             message = message,
-            startsGroup = showTime || previous?.author != message.author,
-            endsGroup = next == null || nextShowsTime || next.author != message.author,
+            startsGroup = showTime || message.isSystem || previous?.isSystem == true || previous?.author != message.author,
+            endsGroup = next == null || nextShowsTime || message.isSystem || next.isSystem || next.author != message.author,
             showTime = showTime,
         )
     }
 
 private val PartyChatMessage.author: String
-    get() = if (mine) "" else memberId
+    get() = when {
+        isSystem -> "__system__:$key"
+        mine -> ""
+        else -> memberId
+    }
 
 @Composable
 internal fun PartyChatContent(
@@ -240,6 +244,40 @@ internal fun MessageRow(
 ) {
     val tokens = MaterialTheme.nuvio
     val message = row.message
+    if (message.isSystem) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = if (row.showTime) 12.dp else 6.dp, bottom = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (row.showTime) {
+                Text(
+                    text = formatLocalTime(message.sentAt),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Text(
+                text = message.body,
+                modifier = Modifier
+                    .widthIn(max = bubbleWidth)
+                    .clip(CircleShape)
+                    .background(tokens.colors.surfaceCard.copy(alpha = 0.65f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.colors.textSecondary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
     val member = members.firstOrNull { it.id == message.memberId }
         ?: PartyMember(id = message.memberId, displayName = message.name, avatarUrl = message.avatarUrl, avatarColor = message.avatarColor)
     Column(

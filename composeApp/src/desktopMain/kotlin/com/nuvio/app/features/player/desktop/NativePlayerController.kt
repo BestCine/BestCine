@@ -562,7 +562,18 @@ internal class NativePlayerController(
             log.d { "event received handle=$handle type=$type value=$value" }
         }
         when (type) {
-            "cursorActivity" -> host.noteCursorActivity()
+            "cursorActivity" -> {
+                invalidateControlsStructureCache()
+                host.noteCursorActivity()
+                resyncVisibleControlsIfAlreadyVisible()
+            }
+            "hideChrome" -> {
+                invalidateControlsStructureCache()
+                val eventHandled = onEvent(type, value)
+                if (type.shouldLogNativeControlEvent()) {
+                    log.d { "event delegated type=$type handled=$eventHandled handle=$handle" }
+                }
+            }
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
                 log.d { "scrubChange positionMs=${value.toLong()} handled=$handled handle=$handle" }
@@ -595,6 +606,9 @@ internal class NativePlayerController(
                 setPlaybackSpeed(value.toFloat())
             }
             else -> {
+                if (type == "toggleChrome") {
+                    invalidateControlsStructureCache()
+                }
                 val eventHandled = onEvent(type, value)
                 if (type.shouldLogNativeControlEvent()) {
                     log.d { "event delegated type=$type handled=$eventHandled handle=$handle" }
@@ -609,6 +623,18 @@ internal class NativePlayerController(
                 }
             }
         }
+    }
+
+    @Synchronized
+    private fun invalidateControlsStructureCache() {
+        lastSentControlsStructureKey = null
+    }
+
+    @Synchronized
+    private fun resyncVisibleControlsIfAlreadyVisible() {
+        if (!controlsState.controlsVisible) return
+        lastSentControlsStructureKey = null
+        updateControls(controlsState)
     }
 
     @Synchronized

@@ -36,6 +36,7 @@ data class PartyChatMessage(
     val mine: Boolean,
     val clientId: String? = null,
     val status: PartyChatStatus = PartyChatStatus.Sent,
+    val isSystem: Boolean = false,
 )
 
 internal data class PartyChatRoom(
@@ -213,7 +214,7 @@ object PartyChat {
         )
         _messages.value = result.messages
         if (!notify || open) return
-        val fromOthers = result.added.filterNot { it.mine }
+        val fromOthers = result.added.filterNot { it.mine || it.isSystem }
         if (fromOthers.isEmpty()) return
         _unread.update { it + fromOthers.size }
     }
@@ -231,18 +232,22 @@ object PartyChat {
         _unread.value = 0
     }
 
-    private fun PartyChatPayload.toMessage() = PartyChatMessage(
-        key = "id:$id",
-        id = id,
-        memberId = memberId,
-        name = name,
-        avatarUrl = avatarUrl,
-        avatarColor = avatarColor,
-        body = body,
-        sentAt = sentAt,
-        mine = mine || memberId in ownMemberIds,
-        clientId = clientId,
-    )
+    private fun PartyChatPayload.toMessage(): PartyChatMessage {
+        val systemMessage = system || memberId.equals("system", ignoreCase = true)
+        return PartyChatMessage(
+            key = "id:$id",
+            id = id,
+            memberId = memberId,
+            name = name,
+            avatarUrl = avatarUrl,
+            avatarColor = avatarColor,
+            body = body,
+            sentAt = sentAt,
+            mine = !systemMessage && (mine || memberId in ownMemberIds),
+            clientId = clientId,
+            isSystem = systemMessage,
+        )
+    }
 
     private fun newClientId(): String =
         buildString { repeat(CLIENT_ID_LENGTH) { append(CLIENT_ID_ALPHABET[Random.nextInt(CLIENT_ID_ALPHABET.length)]) } }

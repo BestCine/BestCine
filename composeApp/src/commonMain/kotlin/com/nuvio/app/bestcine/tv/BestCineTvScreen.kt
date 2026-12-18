@@ -1171,6 +1171,8 @@ private fun BestCineTvSplitPlayerLayout(
     val snapshotState = remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(PlayerPlaybackSnapshot()) }
     var isPlaying by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(false) }
     var isLoading by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(true) }
+    var isEnded by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(false) }
+    var eofReconnectAttempts by remember(activeChannel.id, sourceUrl) { mutableStateOf(0) }
     var videoSize by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf(IntSize.Zero) }
     var playerError by remember(activeChannel.id, sourceUrl, playbackRetryNonce) { mutableStateOf<String?>(null) }
     var isMuted by remember { mutableStateOf(false) }
@@ -1346,6 +1348,7 @@ private fun BestCineTvSplitPlayerLayout(
 
     val selectSourceManually: (Int) -> Unit = { idx ->
         failedSourceIndices = failedSourceIndices - idx
+        eofReconnectAttempts = 0
         failoverStatusMessage = null
         playerError = null
         onSelectSourceIndex(idx)
@@ -1353,6 +1356,7 @@ private fun BestCineTvSplitPlayerLayout(
 
     val retryActiveChannelPlayback: () -> Unit = {
         failedSourceIndices = emptySet()
+        eofReconnectAttempts = 0
         failoverStatusMessage = null
         playerError = null
         playbackRetryNonce += 1
@@ -1434,6 +1438,78 @@ private fun BestCineTvSplitPlayerLayout(
         if (failoverStatusMessage != null && isPlaying) {
             delay(2600L)
             failoverStatusMessage = null
+        }
+    }
+
+    // Zera contagem de reconexões por EOF após 20s contínuos de reprodução estável
+    LaunchedEffect(activeChannel.id, sourceUrl, playbackRetryNonce, isPlaying, isEnded) {
+        if (isPlaying && !isEnded && eofReconnectAttempts > 0) {
+            delay(20_000L)
+            if (isPlaying && !isEnded) {
+                eofReconnectAttempts = 0
+            }
+        }
+    }
+
+    // TV ao vivo não tem "fim": se a fonte encerrar a conexão (EOF / isEnded),
+    // reconecta automaticamente com backoff progressivo e faz failover após quedas repetidas.
+    LaunchedEffect(
+        activeChannel.id,
+        activeStreamIndex,
+        sourceUrl,
+        playbackRetryNonce,
+        isEnded,
+        playerError,
+        activeStreams.size,
+        openingChannelId,
+        isSelectedTab,
+        castState.isCasting,
+        castState.isConnecting,
+    ) {
+        if (
+            !isSelectedTab ||
+            sourceUrl.isBlank() ||
+            !isEnded ||
+            playerError != null ||
+            openingChannelId != null ||
+            castState.isCasting ||
+            castState.isConnecting
+        ) {
+            return@LaunchedEffect
+        }
+        val nextAttempt = eofReconnectAttempts + 1
+        val maxSameSourceAttempts = 3
+        if (nextAttempt <= maxSameSourceAttempts) {
+            val backoffMs = when (nextAttempt) {
+                1 -> 600L
+                2 -> 1_800L
+                else -> 3_500L
+            }
+            failoverStatusMessage = "Conexão da fonte encerrou — reconectando..."
+            delay(backoffMs)
+            if (!isEnded || playerError != null || !isSelectedTab) {
+                return@LaunchedEffect
+            }
+            eofReconnectAttempts = nextAttempt
+            playbackRetryNonce += 1
+        } else {
+            val updatedFailed = failedSourceIndices + activeStreamIndex
+            val nextIdx = nextUntriedSourceIndex(updatedFailed)
+            failedSourceIndices = updatedFailed
+            if (nextIdx != null) {
+                val currentLabel = formatBestCineTvSourceLabel(activeStreams.getOrNull(activeStreamIndex), activeStreamIndex)
+                val nextLabel = formatBestCineTvSourceLabel(activeStreams.getOrNull(nextIdx), nextIdx)
+                failoverStatusMessage = "$currentLabel caiu repetidamente — alternando para $nextLabel..."
+                onSelectSourceIndex(nextIdx)
+            } else {
+                failoverStatusMessage = "Reconectando canal..."
+                delay(5_000L)
+                if (!isEnded || playerError != null || !isSelectedTab) {
+                    return@LaunchedEffect
+                }
+                eofReconnectAttempts = 1
+                playbackRetryNonce += 1
+            }
         }
     }
 
@@ -1740,14 +1816,27 @@ private fun BestCineTvSplitPlayerLayout(
                                 snapshotState = snapshotState,
                                 onPlayerControlsEvent = { type, value ->
                                     when (type) {
-                                        "cursorActivity" -> {
+                                        "cursorActivity",
+                                        "keepChromeVisible" -> {
                                             playerControlsVisible = true
                                             controlsActivityTick += 1
                                             true
                                         }
                                         "hideChrome" -> {
-                                            if (isPlaying && !isLoading) {
-                                                playerControlsVisible = false
+                                            // Aceita sempre o hideChrome do WebView2 para manter
+                                            // Kotlin e controls.js 100% sincronizados (evita overlay travado oculto).
+                                            playerControlsVisible = false
+                                            true
+                                        }
+                                        "setPlaybackState",
+                                        "setPlaybackStateQuiet" -> {
+                                            val c = controller
+                                            if (c != null) {
+                                                if (value >= 0.5) c.play() else c.pause()
+                                            }
+                                            if (type == "setPlaybackState") {
+                                                playerControlsVisible = true
+                                                controlsActivityTick += 1
                                             }
                                             true
                                         }
@@ -1871,6 +1960,7 @@ private fun BestCineTvSplitPlayerLayout(
                                     snapshotState.value = snap
                                     if (isPlaying != snap.isPlaying) isPlaying = snap.isPlaying
                                     if (isLoading != snap.isLoading) isLoading = snap.isLoading
+                                    if (isEnded != snap.isEnded) isEnded = snap.isEnded
                                     if (videoSize.width != snap.videoWidth || videoSize.height != snap.videoHeight) {
                                         videoSize = IntSize(snap.videoWidth, snap.videoHeight)
                                     }

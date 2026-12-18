@@ -2,10 +2,12 @@ package com.nuvio.app.bestcine
 
 import com.nuvio.app.bestcine.tv.BestCineTvChannel
 import com.nuvio.app.features.catalog.CatalogTarget
+import com.nuvio.app.features.home.BUILTIN_CINEMETA_MANIFEST_URL
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 
 enum class ParentalAgeLimit(
     val maxAge: Int,
@@ -126,8 +128,7 @@ object BestCineParentalControl {
 
     private val safeKidsGenres = setOf(
         "animacao", "animation", "familia", "family", "infantil", "kids",
-        "aventura", "adventure", "comedia", "comedy", "fantasia", "fantasy",
-        "musica", "music", "musical", "documentario", "documentary",
+        "crianca", "musica", "music", "musical",
     )
 
     private val blockedGenresLivre = setOf(
@@ -332,8 +333,11 @@ object BestCineParentalControl {
                 return@mapNotNull null
             }
             val manifest = addonTarget?.manifestUrl.orEmpty()
-            val isTmdbFilteredSource = manifest.startsWith("bestcine://") ||
-                manifest.contains("cinemeta", ignoreCase = true)
+            val isBuiltinLocalizedPopular = manifest == BUILTIN_CINEMETA_MANIFEST_URL &&
+                addonTarget?.catalogId.equals("top", ignoreCase = true) &&
+                TmdbSettingsRepository.snapshot().enabled &&
+                TmdbSettingsRepository.effectiveApiKey().isNotBlank()
+            val isTmdbFilteredSource = manifest.startsWith("bestcine://") || isBuiltinLocalizedPopular
             val strictUnknown = ageLimit.maxAge <= 10 && !isTmdbFilteredSource
             val filtered = filterMetaPreviews(
                 items = section.items,
@@ -417,7 +421,9 @@ object BestCineParentalControl {
                 query["without_genres"] = if (existing.isNullOrBlank()) excludeGenres else "$existing,$excludeGenres"
             }
             if (ageLimit.maxAge <= 10 && query["with_genres"].isNullOrBlank()) {
-                query["with_genres"] = "10762|16|10751"
+                // Para séries <= 10 anos, usa apenas Kids (10762) e Família (10751) — evita animações
+                // adultas (ex.: Family Guy / Rick and Morty) que entram quando Animação (16) fica solta.
+                query["with_genres"] = "10762|10751"
             }
         }
     }

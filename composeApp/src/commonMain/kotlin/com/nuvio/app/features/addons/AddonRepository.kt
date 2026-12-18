@@ -8,6 +8,7 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.sync.putSyncOriginClientId
+import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
@@ -154,7 +155,7 @@ object AddonRepository {
     private val syncMutex = Mutex()
     private var initialized = false
     private var currentProfileId: Int = 1
-    private var lastPulledUserId: String? = null
+    private val lastPulledProfileKeys = mutableSetOf<String>()
     private val pendingRemovedKeys = mutableSetOf<String>()
     private val activeRefreshJobs = mutableMapOf<String, Job>()
     private val pushJobsByProfile = mutableMapOf<Int, Job>()
@@ -189,7 +190,12 @@ object AddonRepository {
 
     fun initialize() {
         val effectiveProfileId = resolveEffectiveProfileId(ProfileRepository.activeProfileId)
-        if (initialized) return
+        if (initialized && currentProfileId == effectiveProfileId) return
+        if (initialized && currentProfileId != effectiveProfileId) {
+            cancelActiveRefreshes()
+            pendingRemovedKeys.clear()
+            _uiState.value = AddonsUiState()
+        }
         initialized = true
         currentProfileId = effectiveProfileId
         log.d { "initialize() — loading local addons for profile $currentProfileId" }
@@ -249,6 +255,7 @@ object AddonRepository {
         val effectiveProfileId = resolveEffectiveProfileId(profileId)
         if (effectiveProfileId == currentProfileId && initialized) return
         cancelActiveRefreshes()
+        pendingRemovedKeys.clear()
         currentProfileId = effectiveProfileId
         initialized = false
         _uiState.value = AddonsUiState()
@@ -259,20 +266,23 @@ object AddonRepository {
         pushJobsByProfile.values.forEach(Job::cancel)
         pushJobsByProfile.clear()
         pendingRemovedKeys.clear()
-        lastPulledUserId = null
+        lastPulledProfileKeys.clear()
         currentProfileId = 1
         initialized = false
         _uiState.value = AddonsUiState()
     }
 
     suspend fun pullFromServer(profileId: Int) {
+        val targetProfileId = resolveEffectiveProfileId(profileId)
+        if (currentProfileId != targetProfileId) {
+            onProfileChanged(profileId)
+        }
         initialize()
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous || !AuthRepository.isNuvioBackendConfigured()) {
             return
         }
 
-        val targetProfileId = resolveEffectiveProfileId(profileId)
         var shouldPushLocalExtras = false
 
         syncMutex.withLock {
@@ -337,7 +347,11 @@ object AddonRepository {
                 )
             }
 
-            val isFirstPullForAccount = lastPulledUserId != authState.userId
+            if (currentProfileId != targetProfileId) {
+                return@withLock
+            }
+            val pullKey = "${authState.userId}:$targetProfileId"
+            val isFirstPullForAccount = pullKey !in lastPulledProfileKeys
             val mergedExternal = mutableListOf<ManagedAddon>()
             val mergedKeys = mutableSetOf<String>()
 
@@ -379,7 +393,7 @@ object AddonRepository {
                 addAll(mergedExternal)
             }
 
-            lastPulledUserId = authState.userId
+            lastPulledProfileKeys += pullKey
             if (finalAddons != _uiState.value.addons) {
                 _uiState.value = AddonsUiState(addons = finalAddons)
                 persist()
@@ -522,7 +536,7 @@ object AddonRepository {
         pushJobsByProfile.values.forEach(Job::cancel)
         pushJobsByProfile.clear()
         pendingRemovedKeys.clear()
-        lastPulledUserId = null
+        lastPulledProfileKeys.clear()
         _uiState.value = AddonsUiState()
         persist()
     }
@@ -717,6 +731,10 @@ object AddonRepository {
             return
         }
         val targetProfileId = resolveEffectiveProfileId(profileId)
+        if (currentProfileId != targetProfileId) {
+            onProfileChanged(profileId)
+            initialize()
+        }
         val localExternal = _uiState.value.addons.filterNot { isBestCineOfficialAddonUrl(it.manifestUrl) }
         if (localExternal.isEmpty()) return
 
@@ -749,7 +767,7 @@ object AddonRepository {
         if (authState !is AuthState.Authenticated || authState.isAnonymous || !AuthRepository.isNuvioBackendConfigured()) {
             return
         }
-        val targetProfileId = resolveEffectiveProfileId(currentProfileId)
+        val targetProfileId = currentProfileId
         val userId = authState.userId
         pushJobsByProfile.remove(targetProfileId)?.cancel()
         pushJobsByProfile[targetProfileId] = scope.launch {
@@ -757,6 +775,9 @@ object AddonRepository {
             syncMutex.withLock {
                 val latestAuth = AuthRepository.state.value
                 if (latestAuth !is AuthState.Authenticated || latestAuth.isAnonymous || latestAuth.userId != userId) {
+                    return@withLock
+                }
+                if (currentProfileId != targetProfileId) {
                     return@withLock
                 }
                 // Segurança obrigatória: lê a lista atual da Conta Nuvio ANTES de enviar.
@@ -860,9 +881,16 @@ object AddonRepository {
         activeRefreshJobs.clear()
     }
 
-    private fun resolveEffectiveProfileId(profileId: Int): Int {
-        // Todos os perfis compartilham o perfil 1 no sync do BestCine + BestCine TV
-        return 1
+    internal fun resolveEffectiveProfileId(
+        profileId: Int,
+        profiles: List<NuvioProfile> = ProfileRepository.state.value.profiles,
+        activeProfile: NuvioProfile? = ProfileRepository.state.value.activeProfile,
+    ): Int {
+        val normalized = profileId.coerceAtLeast(1)
+        if (normalized == 1) return 1
+        val target = profiles.firstOrNull { it.profileIndex == normalized }
+            ?: activeProfile?.takeIf { it.profileIndex == normalized }
+        return if (target?.usesPrimaryAddons == true) 1 else normalized
     }
 
     private fun isUsingPrimaryAddonsFromSecondaryProfile(): Boolean {

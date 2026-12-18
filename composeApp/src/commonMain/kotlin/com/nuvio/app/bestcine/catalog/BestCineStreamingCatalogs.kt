@@ -229,6 +229,39 @@ object BestCineStreamingCatalogs {
     private const val DISCOVER_PROVIDER_PREFIX = "discover_prov_"
     private const val KEY_PREFIX = "bestcine_streaming_br:"
     private const val WATCH_REGION_BR = "BR"
+    internal const val CURATED_ORIGINAL_LANGUAGES = "en|pt|es|fr|it|de|ja|ko"
+    internal const val SERIES_EXCLUDED_NOISE_GENRES = "10767,10763,10764,10766"
+    internal const val MAJOR_BR_STREAMING_PROVIDERS = "8|119|337|1899|307|350|531|283"
+    private val SERIES_NOISE_GENRE_IDS = setOf("10767", "10763", "10764", "10766")
+
+    internal fun buildBuiltinPopularSource(isSeries: Boolean): com.nuvio.app.features.collection.CollectionSource {
+        val isRestricted = BestCineParentalControl.isRestricted()
+        val filters = if (isSeries) {
+            com.nuvio.app.features.collection.TmdbCollectionFilters(
+                withOriginalLanguage = CURATED_ORIGINAL_LANGUAGES,
+                withoutGenres = SERIES_EXCLUDED_NOISE_GENRES,
+                withWatchProviders = MAJOR_BR_STREAMING_PROVIDERS,
+                watchRegion = WATCH_REGION_BR,
+                voteCountGte = if (isRestricted) 30 else 150,
+            )
+        } else {
+            com.nuvio.app.features.collection.TmdbCollectionFilters(
+                withOriginalLanguage = CURATED_ORIGINAL_LANGUAGES,
+                voteCountGte = if (isRestricted) 30 else 100,
+            )
+        }
+        return com.nuvio.app.features.collection.CollectionSource(
+            provider = "tmdb",
+            tmdbSourceType = com.nuvio.app.features.collection.TmdbCollectionSourceType.DISCOVER.name,
+            mediaType = if (isSeries) {
+                com.nuvio.app.features.collection.TmdbCollectionMediaType.TV.value
+            } else {
+                com.nuvio.app.features.collection.TmdbCollectionMediaType.MOVIE.value
+            },
+            sortBy = com.nuvio.app.features.collection.TmdbCollectionSort.POPULAR_DESC.value,
+            filters = filters,
+        )
+    }
     private const val TMDB_PAGE_SIZE = 20
     private val CACHE_TTL = 6.hours
     private val MOMENT_CACHE_TTL = 2.hours
@@ -724,6 +757,20 @@ object BestCineStreamingCatalogs {
                     put("vote_count.gte", if (isSeries) "50" else "80")
                 }
             }
+            if (get("with_original_language").isNullOrBlank()) {
+                put("with_original_language", CURATED_ORIGINAL_LANGUAGES)
+            }
+            if (isSeries && genreId !in SERIES_NOISE_GENRE_IDS) {
+                val existingExcluded = get("without_genres")
+                put(
+                    "without_genres",
+                    if (existingExcluded.isNullOrBlank()) {
+                        SERIES_EXCLUDED_NOISE_GENRES
+                    } else {
+                        "$existingExcluded,$SERIES_EXCLUDED_NOISE_GENRES"
+                    },
+                )
+            }
             if (genreId != null) {
                 val existingGenres = get("with_genres")
                 put("with_genres", if (existingGenres.isNullOrBlank()) genreId else "$existingGenres,$genreId")
@@ -913,6 +960,20 @@ object BestCineStreamingCatalogs {
                     put("with_watch_providers", provider!!.tmdbProviderId.toString())
                     put("with_watch_monetization_types", provider.monetizationTypes)
                 }
+            }
+            if (get("with_original_language").isNullOrBlank()) {
+                put("with_original_language", CURATED_ORIGINAL_LANGUAGES)
+            }
+            if (isSeries) {
+                val existingExcluded = get("without_genres")
+                put(
+                    "without_genres",
+                    if (existingExcluded.isNullOrBlank()) {
+                        SERIES_EXCLUDED_NOISE_GENRES
+                    } else {
+                        "$existingExcluded,$SERIES_EXCLUDED_NOISE_GENRES"
+                    },
+                )
             }
             BestCineParentalControl.applyTmdbDiscoverFilter(
                 query = this,

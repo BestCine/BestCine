@@ -124,6 +124,31 @@ class BestCineParentalControlTest {
                 strictUnknownRating = true,
             ),
         )
+        // Strict unknown rating blocks unrated adult comedy/action/adventure (e.g., Deadpool / Violent Night / Runner)
+        assertFalse(
+            BestCineParentalControl.isContentAllowed(
+                ageLimit = ParentalAgeLimit.AGE_10,
+                ageRating = null,
+                genres = listOf("Comédia", "Ação"),
+                strictUnknownRating = true,
+            ),
+        )
+        assertFalse(
+            BestCineParentalControl.isContentAllowed(
+                ageLimit = ParentalAgeLimit.AGE_10,
+                ageRating = null,
+                genres = listOf("Aventura"),
+                strictUnknownRating = true,
+            ),
+        )
+        assertTrue(
+            BestCineParentalControl.isContentAllowed(
+                ageLimit = ParentalAgeLimit.AGE_10,
+                ageRating = null,
+                genres = listOf("Animação", "Família"),
+                strictUnknownRating = true,
+            ),
+        )
     }
 
     @Test
@@ -138,6 +163,14 @@ class BestCineParentalControlTest {
         assertEquals("BR", movieQuery["certification_country"])
         assertEquals("10", movieQuery["certification.lte"])
         assertTrue(movieQuery["without_genres"].orEmpty().contains("27"))
+
+        val seriesQuery = linkedMapOf<String, String>()
+        BestCineParentalControl.applyTmdbDiscoverFilter(
+            query = seriesQuery,
+            isSeries = true,
+            ageLimit = ParentalAgeLimit.AGE_10,
+        )
+        assertEquals("10762|10751", seriesQuery["with_genres"])
 
         val adultQuery = linkedMapOf<String, String>()
         BestCineParentalControl.applyTmdbDiscoverFilter(

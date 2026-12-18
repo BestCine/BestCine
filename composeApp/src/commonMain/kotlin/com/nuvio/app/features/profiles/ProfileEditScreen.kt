@@ -88,7 +88,15 @@ fun ProfileEditScreen(
     var avatarUrl by rememberSaveable { mutableStateOf(currentProfile?.avatarUrl.orEmpty()) }
     var selectedBackgroundId by rememberSaveable { mutableStateOf(currentProfile?.profileBackgroundId) }
     var selectedBackgroundUrl by rememberSaveable { mutableStateOf(currentProfile?.profileBackgroundUrl) }
-    var usesPrimaryAddons by rememberSaveable { mutableStateOf(true) }
+    var usesPrimaryAddons by rememberSaveable {
+        mutableStateOf(
+            if (isNew || (currentProfile?.profileIndex ?: 1) == 1) {
+                true
+            } else {
+                currentProfile?.usesPrimaryAddons ?: false
+            },
+        )
+    }
     val supportsParentalControl = isNew || (currentProfile?.profileIndex ?: 0) > 1
     var parentalControlEnabled by rememberSaveable {
         mutableStateOf(supportsParentalControl && currentProfile?.parentalControlEnabled == true)
@@ -552,6 +560,15 @@ private fun ProfileIdentityCard(
                 onValueChange = onNameChange,
                 placeholder = stringResource(Res.string.profile_name_placeholder),
             )
+
+            if (isNew || (profileIndex ?: 0) > 1) {
+                ProfileOptionRow(
+                    title = stringResource(Res.string.profile_use_primary_addons),
+                    description = stringResource(Res.string.profile_use_primary_addons_description),
+                    checked = usesPrimaryAddons,
+                    onCheckedChange = onUsesPrimaryAddonsChange,
+                )
+            }
         }
     }
 }

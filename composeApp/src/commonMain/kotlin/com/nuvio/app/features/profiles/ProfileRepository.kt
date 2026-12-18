@@ -349,6 +349,12 @@ object ProfileRepository {
                 }
                 return
             }
+            val previousActive = _state.value.activeProfile
+            val previousAddonProfileId = AddonRepository.resolveEffectiveProfileId(
+                profileId = previousActive?.profileIndex ?: activeProfileIndex,
+                profiles = _state.value.profiles,
+                activeProfile = previousActive,
+            )
             val merged = mergeRemoteProfilesPreservingLocalParental(
                 remoteProfiles = remoteProfiles,
                 localProfiles = _state.value.profiles,
@@ -368,6 +374,22 @@ object ProfileRepository {
             }
             syncPinCache(merged)
             persist()
+            val newAddonProfileId = resolvedActive?.let {
+                AddonRepository.resolveEffectiveProfileId(
+                    profileId = it.profileIndex,
+                    profiles = merged,
+                    activeProfile = resolvedActive,
+                )
+            }
+            if (resolvedActive != null && previousAddonProfileId != newAddonProfileId) {
+                AddonRepository.onProfileChanged(resolvedActive.profileIndex)
+                AddonRepository.initialize()
+                scope.launch {
+                    AddonRepository.pullFromServer(resolvedActive.profileIndex)
+                    HomeRepository.clear()
+                    HomeRepository.refresh(AddonRepository.uiState.value.addons, force = true)
+                }
+            }
             scope.launch { AvatarRepository.fetchAvatars() }
         } catch (e: Throwable) {
             if (AuthRepository.signOutIfSessionInvalid(e, "Profile pull")) return
@@ -824,6 +846,18 @@ object ProfileRepository {
             previousActive?.parentalControlEnabled != updatedActive?.parentalControlEnabled ||
                 previousActive?.parentalMaxAge != updatedActive?.parentalMaxAge
             )
+        val addonInheritanceChanged = updatedActive != null &&
+            previousActive?.profileIndex == updatedActive.profileIndex &&
+            previousActive.usesPrimaryAddons != updatedActive.usesPrimaryAddons
+        if (addonInheritanceChanged && updatedActive != null) {
+            AddonRepository.onProfileChanged(updatedActive.profileIndex)
+            AddonRepository.initialize()
+            scope.launch {
+                AddonRepository.pullFromServer(updatedActive.profileIndex)
+                HomeRepository.clear()
+                HomeRepository.refresh(AddonRepository.uiState.value.addons, force = true)
+            }
+        }
         if (parentalChanged) {
             com.nuvio.app.bestcine.tv.BestCineTvRepository.onProfileChanged()
             HomeRepository.clear()

@@ -219,6 +219,7 @@ internal data class PartyChatPayload(
     @SerialName("client_id") val clientId: String? = null,
     @SerialName("sent_at") val sentAt: Long = 0L,
     val mine: Boolean = false,
+    val system: Boolean = false,
 )
 
 @Serializable
