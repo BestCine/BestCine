@@ -1,14 +1,21 @@
 package com.nuvio.app.bestcine.cast
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,6 +32,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -32,12 +40,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -61,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.bestcine.BestCineBranding
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
@@ -78,6 +90,8 @@ fun BestCineCastPlayerLockOverlay(
     castState: BestCineCastState,
     fallbackTitle: String = "",
     compact: Boolean = false,
+    pendingSwitchLabel: String? = null,
+    onConfirmSwitch: (() -> Unit)? = null,
     onOpenControls: () -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -129,18 +143,19 @@ fun BestCineCastPlayerLockOverlay(
             }
         }
 
+        val hasPendingSwitch = !pendingSwitchLabel.isNullOrBlank() && onConfirmSwitch != null && !castState.isConnecting
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
                 .widthIn(max = 460.dp)
-                .padding(horizontal = if (compact) 14.dp else 24.dp, vertical = if (compact) 10.dp else 20.dp),
+                .padding(horizontal = if (compact) 14.dp else 24.dp, vertical = if (compact) 8.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) (if (hasPendingSwitch) 6.dp else 8.dp) else 14.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 46.dp else 64.dp)
-                    .clip(RoundedCornerShape(if (compact) 14.dp else 20.dp))
+                    .size(if (compact) (if (hasPendingSwitch) 38.dp else 46.dp) else 64.dp)
+                    .clip(RoundedCornerShape(if (compact) 12.dp else 20.dp))
                     .background(
                         Brush.linearGradient(
                             colors = listOf(
@@ -149,17 +164,17 @@ fun BestCineCastPlayerLockOverlay(
                             ),
                         ),
                     )
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(if (compact) 14.dp else 20.dp)),
+                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(if (compact) 12.dp else 20.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (castState.isConnecting || castState.isLoadingNextEpisode) {
-                    NuvioLoadingIndicator(size = if (compact) 22.dp else 28.dp, color = Color.White)
+                    NuvioLoadingIndicator(size = if (compact) 20.dp else 28.dp, color = Color.White)
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.CastConnected,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(if (compact) 24.dp else 32.dp),
+                        modifier = Modifier.size(if (compact) (if (hasPendingSwitch) 20.dp else 24.dp) else 32.dp),
                     )
                 }
             }
@@ -207,6 +222,33 @@ fun BestCineCastPlayerLockOverlay(
             }
 
             if (!castState.isConnecting) {
+                if (hasPendingSwitch) {
+                    Button(
+                        onClick = onConfirmSwitch!!,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 16.dp, vertical = 6.dp),
+                        modifier = Modifier.height(if (compact) 34.dp else 40.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF059669),
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cast,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Enviar ${pendingSwitchLabel!!}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
                 if (!compact && castState.activeMedia?.isLive != true && castState.durationSec > 0) {
                     BestCineCastSeekBar(
                         positionSec = castState.positionSec,
@@ -394,119 +436,345 @@ fun BestCineCastPlayerLockOverlay(
  * e navega pela Home/Catálogos/Busca enquanto a transmissão DLNA continua passando na TV.
  * Garante que o controle DLNA possa SEMPRE ser reaberto de qualquer tela!
  */
+/**
+ * Pílula compacta integrada na barra superior do Desktop (Windows/macOS/Linux):
+ * exibe o status do DLNA ao lado dos botões de Tela Cheia e Perfil sem cobrir nenhuma lista ou tela.
+ */
+@Composable
+fun BestCineDesktopTopBarCastPill(
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    DisposableEffect(Unit) {
+        BestCineCastController.registerDesktopTopBarVisible()
+        onDispose {
+            BestCineCastController.unregisterDesktopTopBarVisible()
+        }
+    }
+
+    val castState by BestCineCastController.state.collectAsStateWithLifecycle()
+    var showCastDialog by remember { mutableStateOf(false) }
+    val active = castState.isCasting || castState.isConnecting
+
+    AnimatedVisibility(
+        visible = active,
+        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f),
+        exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.92f),
+        modifier = modifier,
+    ) {
+        val pillShape = RoundedCornerShape(999.dp)
+        val interaction = remember { MutableInteractionSource() }
+        val hovered by interaction.collectIsHoveredAsState()
+        val label = castState.activeMedia?.title?.takeIf { it.isNotBlank() }
+            ?: castState.activeDevice?.friendlyName
+            ?: "TV"
+
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .clip(pillShape)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            BestCineBranding.PrimaryBlue.copy(alpha = if (hovered) 0.42f else 0.28f),
+                            Color(0xFF0E1A30).copy(alpha = if (hovered) 0.95f else 0.88f),
+                        ),
+                    ),
+                )
+                .border(
+                    width = 1.dp,
+                    color = BestCineBranding.PrimaryBlueBright.copy(alpha = 0.55f),
+                    shape = pillShape,
+                )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = { showCastDialog = true },
+                )
+                .padding(start = 6.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(BestCineBranding.PrimaryBlue),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (castState.isConnecting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.8.dp,
+                        color = Color.White,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.CastConnected,
+                        contentDescription = "Controles DLNA",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            if (!compact) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 156.dp),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .clickable { BestCineCastController.togglePlayPause() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (castState.isPlayingOnTv) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (castState.isPlayingOnTv) "Pausar na TV" else "Reproduzir na TV",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFDC2626).copy(alpha = 0.85f))
+                    .clickable { BestCineCastController.stopCasting() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "Parar transmissão",
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
+
+    BestCineCastDialog(
+        visible = showCastDialog,
+        media = castState.activeMedia,
+        onDismiss = { showCastDialog = false },
+    )
+}
+
+/**
+ * Indicador global compacto de DLNA (Opção A):
+ * - No Desktop com barra superior visível: oculta completamente (o chip nativo já está na barra superior).
+ * - No Desktop sem barra superior (Detalhes/Fontes): chip discreto no canto superior direito (nunca cobre listas).
+ * - No Android/iOS: pílula compacta retrátil no canto inferior direito que encolhe para uma bolha de 46dp com 1 toque.
+ */
 @Composable
 fun BoxScope.BestCineGlobalCastMiniBar() {
     val castState by BestCineCastController.state.collectAsStateWithLifecycle()
     val overlayVisible by BestCineCastController.isPlayerCastOverlayVisible.collectAsStateWithLifecycle()
+    val desktopTopBarVisible by BestCineCastController.isDesktopTopBarVisible.collectAsStateWithLifecycle()
     var showCastDialog by remember { mutableStateOf(false) }
+    var collapsedToBubble by remember(castState.activeDevice?.id) { mutableStateOf(false) }
 
-    val showMiniBar = castState.isCasting && !overlayVisible
+    val active = castState.isCasting || castState.isConnecting
+    val showFloatingChip = active && !overlayVisible && !(isDesktop && desktopTopBarVisible)
     val navPadding = WindowInsets.navigationBars.asPaddingValues()
+    val statusPadding = WindowInsets.statusBars.asPaddingValues()
 
     AnimatedVisibility(
-        visible = showMiniBar,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(navPadding)
-            .padding(
-                start = 14.dp,
-                end = 14.dp,
-                bottom = if (isDesktop) 18.dp else 82.dp,
-            ),
+        visible = showFloatingChip,
+        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.90f),
+        exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.90f),
+        modifier = if (isDesktop) {
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 8.dp, end = 20.dp)
+        } else {
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(navPadding)
+                .padding(
+                    end = 14.dp,
+                    bottom = 86.dp,
+                    top = statusPadding.calculateTopPadding(),
+                )
+        },
     ) {
-        val barShape = RoundedCornerShape(18.dp)
-        Surface(
-            onClick = { showCastDialog = true },
-            shape = barShape,
-            color = Color(0xFF10192D),
-            border = BorderStroke(1.dp, BestCineBranding.PrimaryBlueBright.copy(alpha = 0.55f)),
-            shadowElevation = 20.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 460.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                BestCineBranding.PrimaryBlue.copy(alpha = 0.26f),
-                                Color(0xFF0E1629),
+        AnimatedContent(
+            targetState = collapsedToBubble,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.88f))
+                    .togetherWith(fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.88f))
+            },
+            label = "bestcine_cast_floating_mode",
+        ) { isBubble ->
+            if (isBubble) {
+                Surface(
+                    onClick = { collapsedToBubble = false },
+                    shape = CircleShape,
+                    color = BestCineBranding.PrimaryBlue,
+                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)),
+                    shadowElevation = 14.dp,
+                    modifier = Modifier.size(if (isDesktop) 38.dp else 46.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (castState.isConnecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CastConnected,
+                                contentDescription = "Expandir controle DLNA",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isDesktop) 19.dp else 22.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                val pillShape = RoundedCornerShape(999.dp)
+                val titleText = castState.activeMedia?.title?.takeIf { it.isNotBlank() }
+                    ?: castState.activeDevice?.friendlyName
+                    ?: "TV"
+                Surface(
+                    onClick = { showCastDialog = true },
+                    shape = pillShape,
+                    color = Color(0xFF0E182B).copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, BestCineBranding.PrimaryBlueBright.copy(alpha = 0.52f)),
+                    shadowElevation = 16.dp,
+                    modifier = if (isDesktop) Modifier.height(38.dp) else Modifier,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        BestCineBranding.PrimaryBlue.copy(alpha = 0.28f),
+                                        Color(0xFF0E182B).copy(alpha = 0.92f),
+                                    ),
+                                ),
+                            )
+                            .padding(
+                                start = if (isDesktop) 5.dp else 6.dp,
+                                end = if (isDesktop) 5.dp else 6.dp,
+                                top = if (isDesktop) 2.dp else 6.dp,
+                                bottom = if (isDesktop) 2.dp else 6.dp,
                             ),
-                        ),
-                    )
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BestCineBranding.PrimaryBlue),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CastConnected,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isDesktop) 7.dp else 8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isDesktop) 26.dp else 32.dp)
+                                .clip(CircleShape)
+                                .background(BestCineBranding.PrimaryBlue),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (castState.isConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.CastConnected,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isDesktop) 15.dp else 17.dp),
+                                )
+                            }
+                        }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Transmitindo para ${castState.activeDevice?.friendlyName ?: "TV"}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val miniSubtitle = castState.statusMessage
-                        ?.takeIf { castState.isLoadingNextEpisode && it.isNotBlank() }
-                        ?: castState.activeMedia?.title?.takeIf { it.isNotBlank() }
-                        ?: "Toque para abrir os controles"
-                    Text(
-                        text = miniSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF93C5FD),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                        Column(
+                            modifier = Modifier.widthIn(max = if (isDesktop) 168.dp else 132.dp),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = if (isDesktop) 11.5.sp else 12.5.sp,
+                                    lineHeight = if (isDesktop) 13.sp else 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = castState.activeDevice?.friendlyName ?: "TV DLNA",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = if (isDesktop) 10.sp else 10.5.sp,
+                                    lineHeight = if (isDesktop) 11.5.sp else 13.sp,
+                                ),
+                                color = Color(0xFF93C5FD),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
 
-                IconButton(
-                    onClick = { BestCineCastController.togglePlayPause() },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.10f)),
-                ) {
-                    Icon(
-                        imageVector = if (castState.isPlayingOnTv) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (castState.isPlayingOnTv) "Pausar na TV" else "Reproduzir na TV",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                        Box(
+                            modifier = Modifier
+                                .size(if (isDesktop) 26.dp else 30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable { BestCineCastController.togglePlayPause() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (castState.isPlayingOnTv) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (castState.isPlayingOnTv) "Pausar na TV" else "Reproduzir na TV",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
 
-                IconButton(
-                    onClick = { BestCineCastController.stopCasting() },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFDC2626).copy(alpha = 0.85f)),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Stop,
-                        contentDescription = "Parar transmissão",
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp),
-                    )
+                        Box(
+                            modifier = Modifier
+                                .size(if (isDesktop) 26.dp else 30.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFDC2626).copy(alpha = 0.85f))
+                                .clickable { BestCineCastController.stopCasting() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Parar transmissão",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(if (isDesktop) 24.dp else 28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable { collapsedToBubble = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Recolher controle DLNA",
+                                tint = Color.White.copy(alpha = 0.80f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

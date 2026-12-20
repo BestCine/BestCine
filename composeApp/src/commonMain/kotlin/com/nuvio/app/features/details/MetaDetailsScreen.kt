@@ -1,5 +1,6 @@
 package com.nuvio.app.features.details
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -8,7 +9,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -112,6 +118,8 @@ import com.nuvio.app.core.ui.TrackingListPickerDialog
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.rememberHeroStretchState
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.nuvio.app.features.details.components.DetailActions
@@ -139,7 +147,10 @@ import com.nuvio.app.features.details.components.rememberRatingState
 import com.nuvio.app.features.details.components.SeasonWatchedActionSheet
 import com.nuvio.app.features.details.components.TabletArtworkBackdropAlignment
 import com.nuvio.app.features.details.components.TabletDetailBackdrop
+import com.nuvio.app.features.details.components.DesktopEpisodeStreamsPanelHeader
+import com.nuvio.app.features.details.components.DesktopSeriesSidePanelEpisodes
 import com.nuvio.app.features.details.components.TabletDetailHero
+import com.nuvio.app.features.streams.StreamLaunch
 import com.nuvio.app.features.details.components.TrailerPlayerPopup
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
@@ -228,6 +239,12 @@ fun MetaDetailsScreen(
     onCompanyClick: ((MetaCompany, String) -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    renderInlineStreamsPanel: (@Composable (
+        launch: StreamLaunch,
+        embeddedHeader: (@Composable () -> Unit)?,
+        onBack: () -> Unit,
+        modifier: Modifier,
+    ) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val playbackAvailability = rememberPlaybackAvailability()
@@ -789,7 +806,7 @@ fun MetaDetailsScreen(
                     meta.type,
                     metaScreenSettingsUiState.episodeCardStyle,
                 ) {
-                    if (metaScreenSettingsUiState.episodeCardStyle == MetaEpisodeCardStyle.List) {
+                    if (isDesktop || metaScreenSettingsUiState.episodeCardStyle == MetaEpisodeCardStyle.List) {
                         meta.groupedEpisodesForDisplay()
                     } else {
                         emptyMap()
@@ -800,6 +817,9 @@ fun MetaDetailsScreen(
                 }
                 var selectedEpisodeListSeason by rememberSaveable(meta.id) {
                     mutableStateOf<Int?>(null)
+                }
+                var episodeListSearchQuery by rememberSaveable(meta.id) {
+                    mutableStateOf("")
                 }
                 val defaultEpisodeListSeason = seriesAction?.seasonNumber
                     ?.takeIf { it in episodeListGroupedEpisodes }
@@ -1259,6 +1279,19 @@ fun MetaDetailsScreen(
                         label = "detail_dominant_backdrop_color",
                     )
 
+                    val isLiveChannel = meta.type.equals("tv", ignoreCase = true) ||
+                        meta.type.equals("channel", ignoreCase = true)
+                    val showDesktopSidePanel = useDesktopDetailLayout &&
+                        maxWidth >= 960.dp &&
+                        renderInlineStreamsPanel != null &&
+                        !isLiveChannel
+                    val desktopSidePanelWidth = (maxWidth * 0.30f)
+                        .coerceIn(376.dp, 428.dp)
+                        .coerceAtMost((maxWidth - 480.dp).coerceAtLeast(320.dp))
+                    val desktopSidePanelReserve = if (showDesktopSidePanel) desktopSidePanelWidth + 28.dp else 0.dp
+                    val desktopSidePanelHazeState = rememberHazeState()
+                    var selectedInlineEpisode by remember(meta.id) { mutableStateOf<MetaVideo?>(null) }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1324,6 +1357,11 @@ fun MetaDetailsScreen(
                                     heroTrailerReady = false
                                     heroTrailerFinished = true
                                 },
+                                modifier = if (showDesktopSidePanel) {
+                                    Modifier.hazeSource(state = desktopSidePanelHazeState)
+                                } else {
+                                    Modifier
+                                },
                             )
 
                             if (backgroundMode == MetaScreenBackgroundMode.Cinematic) {
@@ -1378,6 +1416,7 @@ fun MetaDetailsScreen(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .padding(end = desktopSidePanelReserve)
                                     .nestedScroll(heroStretchState.nestedScrollConnection)
                                     .zIndex(1f),
                             ) {
@@ -1415,7 +1454,8 @@ fun MetaDetailsScreen(
                                     configuredMetaSectionItems(
                                         settings = metaScreenSettingsUiState.copy(
                                             items = metaScreenSettingsUiState.items.filterNot {
-                                                it.key in desktopHeroOwnedMetaSectionKeys
+                                                it.key in desktopHeroOwnedMetaSectionKeys ||
+                                                    (showDesktopSidePanel && hasEpisodes && it.key == MetaScreenSectionKey.EPISODES)
                                             },
                                         ),
                                         isMdbListActive = mdbListSettings.isActive,
@@ -1457,6 +1497,8 @@ fun MetaDetailsScreen(
                                         episodeListSeasons = episodeListSeasons,
                                         episodeListCurrentSeason = currentEpisodeListSeason,
                                         onEpisodeListSeasonSelect = { selectedEpisodeListSeason = it },
+                                        episodeListSearchQuery = episodeListSearchQuery,
+                                        onEpisodeListSearchQueryChange = { episodeListSearchQuery = it },
                                         onRetryComments = {
                                             detailsScope.launch {
                                                 isCommentsLoading = true
@@ -1629,6 +1671,8 @@ fun MetaDetailsScreen(
                                         episodeListSeasons = episodeListSeasons,
                                         episodeListCurrentSeason = currentEpisodeListSeason,
                                         onEpisodeListSeasonSelect = { selectedEpisodeListSeason = it },
+                                        episodeListSearchQuery = episodeListSearchQuery,
+                                        onEpisodeListSearchQueryChange = { episodeListSearchQuery = it },
                                         onRetryComments = {
                                             detailsScope.launch {
                                                 isCommentsLoading = true
@@ -1683,15 +1727,169 @@ fun MetaDetailsScreen(
                                 }
                             }
                         }
-                        NuvioDesktopVerticalScrollbar(
-                            state = listState,
-                            backgroundColor = extractedDominantColor.takeIf { adaptiveScrollbarColorEnabled },
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .padding(vertical = 8.dp, horizontal = 4.dp)
-                                .zIndex(2f),
-                        )
+                        if (!showDesktopSidePanel) {
+                            NuvioDesktopVerticalScrollbar(
+                                state = listState,
+                                backgroundColor = extractedDominantColor.takeIf { adaptiveScrollbarColorEnabled },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                                    .zIndex(2f),
+                            )
+                        }
+
+                        if (showDesktopSidePanel && renderInlineStreamsPanel != null) {
+                            val sidePanelShape = RoundedCornerShape(20.dp)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(desktopSidePanelWidth)
+                                    .fillMaxHeight()
+                                    .padding(top = 60.dp, end = 20.dp, bottom = 20.dp)
+                                    .zIndex(2f),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(sidePanelShape)
+                                        .hazeEffect(state = desktopSidePanelHazeState) {
+                                            inputScale = HazeInputScale.Fixed(0.66f)
+                                            blurRadius = 48.dp
+                                        }
+                                        .background(Color(0xFF0A1219).copy(alpha = 0.82f))
+                                        .border(
+                                            width = 1.dp,
+                                            color = Color.White.copy(alpha = 0.08f),
+                                            shape = sidePanelShape,
+                                        ),
+                                ) {
+                                    if (!hasEpisodes) {
+                                        val movieLaunch = remember(
+                                            meta.id,
+                                            meta.type,
+                                            meta.name,
+                                            meta.logo,
+                                            meta.poster,
+                                            meta.background,
+                                            meta.description,
+                                            movieProgress?.lastPositionMs,
+                                            shuffleProfileId,
+                                        ) {
+                                            StreamLaunch(
+                                                type = meta.type,
+                                                videoId = meta.id,
+                                                parentMetaId = meta.id,
+                                                parentMetaType = meta.type,
+                                                title = meta.name,
+                                                logo = meta.logo,
+                                                poster = meta.poster,
+                                                background = meta.background,
+                                                pauseDescription = meta.description,
+                                                resumePositionMs = movieProgress?.lastPositionMs,
+                                                manualSelection = true,
+                                                profileId = shuffleProfileId,
+                                            )
+                                        }
+                                        renderInlineStreamsPanel(
+                                            movieLaunch,
+                                            null,
+                                            {},
+                                            Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        AnimatedContent(
+                                            targetState = selectedInlineEpisode,
+                                            transitionSpec = {
+                                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                            },
+                                            label = "desktop_series_side_panel",
+                                        ) { activeEpisode ->
+                                            if (activeEpisode == null) {
+                                                val sideSeason = currentEpisodeListSeason
+                                                    ?: episodeListSeasons.firstOrNull()
+                                                    ?: 1
+                                                DesktopSeriesSidePanelEpisodes(
+                                                    meta = meta,
+                                                    groupedEpisodes = episodeListGroupedEpisodes,
+                                                    seasons = episodeListSeasons,
+                                                    currentSeason = sideSeason,
+                                                    searchQuery = episodeListSearchQuery,
+                                                    onSearchQueryChange = { episodeListSearchQuery = it },
+                                                    onSeasonSelect = { selectedEpisodeListSeason = it },
+                                                    onSeasonLongPress = { season -> selectedSeasonForActions = season },
+                                                    progressByVideoId = progressByVideoId,
+                                                    watchedKeys = watchedUiState.watchedKeys,
+                                                    episodeRatings = episodeImdbRatings,
+                                                    episodeRatingsVisibility = metaScreenSettingsUiState.episodeRatingsVisibility,
+                                                    blurUnwatchedEpisodes = metaScreenSettingsUiState.blurUnwatchedEpisodes,
+                                                    onEpisodeClick = { ep -> selectedInlineEpisode = ep },
+                                                    onEpisodeLongPress = { ep -> selectedEpisodeForActions = ep },
+                                                )
+                                            } else {
+                                                val epSeason = activeEpisode.season
+                                                val epNumber = activeEpisode.episode
+                                                val playbackVideoId = buildPlaybackVideoId(
+                                                    parentMetaId = meta.id,
+                                                    seasonNumber = epSeason,
+                                                    episodeNumber = epNumber,
+                                                    fallbackVideoId = activeEpisode.id,
+                                                )
+                                                val streamVideoId = activeEpisode.id.takeIf { it.isNotBlank() } ?: playbackVideoId
+                                                val savedEpProgress = watchProgressUiState.progressForVideo(
+                                                    videoId = streamVideoId,
+                                                    parentMetaId = meta.id,
+                                                    seasonNumber = epSeason,
+                                                    episodeNumber = epNumber,
+                                                )?.takeUnless { it.isCompleted }
+                                                val epLaunch = remember(
+                                                    meta.id,
+                                                    meta.type,
+                                                    streamVideoId,
+                                                    epSeason,
+                                                    epNumber,
+                                                    activeEpisode.title,
+                                                    activeEpisode.thumbnail,
+                                                    activeEpisode.overview,
+                                                    savedEpProgress?.lastPositionMs,
+                                                    shuffleProfileId,
+                                                ) {
+                                                    StreamLaunch(
+                                                        type = meta.type,
+                                                        videoId = streamVideoId,
+                                                        parentMetaId = meta.id,
+                                                        parentMetaType = meta.type,
+                                                        title = meta.name,
+                                                        logo = meta.logo,
+                                                        poster = meta.poster,
+                                                        background = meta.background,
+                                                        seasonNumber = epSeason,
+                                                        episodeNumber = epNumber,
+                                                        episodeTitle = activeEpisode.title,
+                                                        episodeThumbnail = activeEpisode.thumbnail,
+                                                        pauseDescription = activeEpisode.overview,
+                                                        resumePositionMs = savedEpProgress?.lastPositionMs,
+                                                        manualSelection = true,
+                                                        profileId = shuffleProfileId,
+                                                    )
+                                                }
+                                                renderInlineStreamsPanel(
+                                                    epLaunch,
+                                                    {
+                                                        DesktopEpisodeStreamsPanelHeader(
+                                                            episode = activeEpisode,
+                                                            onBack = { selectedInlineEpisode = null },
+                                                        )
+                                                    },
+                                                    { selectedInlineEpisode = null },
+                                                    Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         if (!useDesktopDetailLayout && !useTabletLayout && dominantColorEnabled && heroHeightPx.intValue > 0) {
                             val blendColor = dominantBackdropColor.takeIf { dominantColorEnabled }
@@ -2355,6 +2553,8 @@ private fun LazyListScope.configuredMetaSectionItems(
     episodeListSeasons: List<Int>,
     episodeListCurrentSeason: Int?,
     onEpisodeListSeasonSelect: (Int) -> Unit,
+    episodeListSearchQuery: String = "",
+    onEpisodeListSearchQueryChange: ((String) -> Unit)? = null,
     onRetryComments: () -> Unit,
     onLoadMoreComments: () -> Unit,
     onCommentClick: (TraktCommentReview) -> Unit,
@@ -2459,8 +2659,13 @@ private fun LazyListScope.configuredMetaSectionItems(
 
     fun addLazyEpisodeListItems(key: String) {
         val currentSeason = episodeListCurrentSeason ?: return
-        val episodes = episodeListGroupedEpisodes[currentSeason].orEmpty()
-        if (episodes.isEmpty()) return
+        val rawEpisodes = episodeListGroupedEpisodes[currentSeason].orEmpty()
+        if (rawEpisodes.isEmpty()) return
+        val episodes = if (isDesktop) {
+            com.nuvio.app.features.details.components.filterEpisodesForSearch(rawEpisodes, episodeListSearchQuery)
+        } else {
+            rawEpisodes
+        }
 
         item(
             key = "$key-header",
@@ -2479,8 +2684,30 @@ private fun LazyListScope.configuredMetaSectionItems(
                     horizontalScrollPadding = contentHorizontalPadding,
                     onSeasonSelect = onEpisodeListSeasonSelect,
                     onSeasonLongPress = onSeasonLongPress,
+                    searchQuery = episodeListSearchQuery,
+                    onSearchQueryChange = onEpisodeListSearchQueryChange,
                 )
             }
+        }
+        if (episodes.isEmpty() && episodeListSearchQuery.isNotBlank()) {
+            item(
+                key = "$key-empty-search",
+                contentType = "detail-episode-empty",
+            ) {
+                DetailSectionContainer(
+                    horizontalPadding = contentHorizontalPadding,
+                    contentMaxWidth = contentMaxWidth,
+                    bottomPadding = 20.dp,
+                ) {
+                    Text(
+                        text = "Nenhum episódio encontrado para \"${episodeListSearchQuery.trim()}\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+            }
+            return
         }
         itemsIndexed(
             items = episodes,

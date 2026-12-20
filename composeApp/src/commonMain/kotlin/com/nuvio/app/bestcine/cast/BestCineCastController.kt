@@ -68,6 +68,13 @@ object BestCineCastController {
     private val _isCastDialogOpen = MutableStateFlow(false)
     val isCastDialogOpen: StateFlow<Boolean> = _isCastDialogOpen.asStateFlow()
 
+    private var activeDesktopTopBarCount = 0
+    private val _isDesktopTopBarVisible = MutableStateFlow(false)
+    val isDesktopTopBarVisible: StateFlow<Boolean> = _isDesktopTopBarVisible.asStateFlow()
+
+    val hasActiveDevice: Boolean
+        get() = _state.value.activeDevice != null
+
     internal fun registerPlayerCastOverlay() {
         activePlayerOverlayCount += 1
         _isPlayerCastOverlayVisible.value = activePlayerOverlayCount > 0
@@ -88,7 +95,18 @@ object BestCineCastController {
         _isCastDialogOpen.value = activeCastDialogCount > 0
     }
 
+    internal fun registerDesktopTopBarVisible() {
+        activeDesktopTopBarCount += 1
+        _isDesktopTopBarVisible.value = activeDesktopTopBarCount > 0
+    }
+
+    internal fun unregisterDesktopTopBarVisible() {
+        activeDesktopTopBarCount = (activeDesktopTopBarCount - 1).coerceAtLeast(0)
+        _isDesktopTopBarVisible.value = activeDesktopTopBarCount > 0
+    }
+
     private var scanJob: Job? = null
+    private var castJob: Job? = null
     private var positionPollJob: Job? = null
     private var resumeSeekJob: Job? = null
     private var nextEpisodeJob: Job? = null
@@ -262,25 +280,73 @@ object BestCineCastController {
         }
 
     fun castMedia(device: BestCineCastDevice, media: BestCineCastMedia) {
+        val wasSameDevice = _state.value.activeDevice?.id == device.id
+        castJob?.cancel()
+        positionPollJob?.cancel()
+        positionPollJob = null
         resumeSeekJob?.cancel()
         resumeSeekJob = null
         nextEpisodeJob?.cancel()
         nextEpisodeJob = null
-        scope.launch {
-            castMediaInternal(device, media)
+        castJob = scope.launch {
+            castMediaInternal(device, media, isSwitch = wasSameDevice)
         }
+    }
+
+    /**
+     * Troca imediatamente a mídia em reprodução na TV DLNA já conectada (canal, fonte, filme ou episódio)
+     * sem exigir que o usuário pare a transmissão e reconecte.
+     * Retorna `true` se havia uma TV conectada e a troca foi assumida (ou já estava tocando o mesmo link).
+     */
+    fun switchMediaOnActiveDevice(media: BestCineCastMedia): Boolean {
+        val current = _state.value
+        val device = current.activeDevice ?: return false
+        val sameMedia = current.activeMedia?.url == media.url &&
+            current.activeMedia?.title == media.title &&
+            (current.isPlayingOnTv || current.isConnecting)
+        if (sameMedia) return true
+
+        castJob?.cancel()
+        positionPollJob?.cancel()
+        positionPollJob = null
+        resumeSeekJob?.cancel()
+        resumeSeekJob = null
+        nextEpisodeJob?.cancel()
+        nextEpisodeJob = null
+        castJob = scope.launch {
+            // Salva o progresso do filme/episódio anterior antes de trocar na TV.
+            val prevMedia = current.activeMedia
+            if (prevMedia != null && !prevMedia.isLive && current.positionSec > 0) {
+                recordCastProgress(
+                    media = prevMedia,
+                    positionSec = current.positionSec,
+                    durationSec = current.durationSec,
+                    markCompleted = false,
+                )
+            }
+            castMediaInternal(device, media, isSwitch = true)
+        }
+        return true
     }
 
     private suspend fun castMediaInternal(
         device: BestCineCastDevice,
         media: BestCineCastMedia,
+        isSwitch: Boolean = false,
     ): Boolean {
+        val wasAlreadyCasting = _state.value.activeDevice != null
         _state.update {
             it.copy(
+                activeDevice = device,
+                activeMedia = if (isSwitch) media else it.activeMedia,
                 isConnecting = true,
                 isLoadingNextEpisode = false,
                 errorMessage = null,
-                statusMessage = "Conectando a ${device.friendlyName}...",
+                statusMessage = if (isSwitch) {
+                    "Trocando para ${media.title.ifBlank { "mídia" }} na ${device.friendlyName}..."
+                } else {
+                    "Conectando a ${device.friendlyName}..."
+                },
             )
         }
 
@@ -292,7 +358,8 @@ object BestCineCastController {
 
                 // Em TV Ao Vivo, aguarda o player local (ExoPlayer/mpv) fechar a conexão IPTV
                 // antes da TV conectar, evitando conflito de 2 conexões simultâneas ("Arquivo não suportado").
-                if (isHlsOrLive) {
+                // Se já estava em DLNA (troca direta de canal/fonte), o player local já estava pausado.
+                if (isHlsOrLive && !wasAlreadyCasting) {
                     delay(700L)
                 }
 
@@ -497,6 +564,7 @@ object BestCineCastController {
                 }
                 true
             }.getOrElse { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
                 log.w(error) { "Erro ao transmitir para ${device.friendlyName}" }
                 resumeSeekJob?.cancel()
                 resumeSeekJob = null
@@ -507,12 +575,14 @@ object BestCineCastController {
                     it.copy(
                         isConnecting = false,
                         isLoadingNextEpisode = false,
-                        activeDevice = null,
-                        activeMedia = null,
+                        // Em troca direta de fonte/canal, preserva a TV conectada para o usuário
+                        // escolher outra fonte/canal imediatamente sem reconectar do zero.
+                        activeDevice = if (isSwitch) device else null,
+                        activeMedia = if (isSwitch) media else null,
                         isPlayingOnTv = false,
                         positionSec = 0,
                         durationSec = 0,
-                        statusMessage = null,
+                        statusMessage = if (isSwitch) "Conectada a ${device.friendlyName} • escolha outra fonte" else null,
                         errorMessage = error.message ?: "Não foi possível iniciar a transmissão na TV.",
                     )
                 }
@@ -1309,6 +1379,8 @@ object BestCineCastController {
     }
 
     fun stopCasting() {
+        castJob?.cancel()
+        castJob = null
         resumeSeekJob?.cancel()
         resumeSeekJob = null
         nextEpisodeJob?.cancel()

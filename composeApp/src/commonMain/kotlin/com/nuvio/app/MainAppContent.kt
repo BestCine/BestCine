@@ -1723,6 +1723,9 @@ internal fun MainAppContent(
                         navController = navController,
                         onPlay = onPlay,
                         onPlayManually = onPlayManually,
+                        p2pEnabled = p2pSettingsUiState.p2pEnabled,
+                        openExternalPlayback = ::openExternalPlayback,
+                        openExternalStreamUrl = ::openExternalStreamUrl,
                         sharedTransitionScope = this@SharedTransitionLayout,
                         animatedVisibilityScope = LocalNavAnimatedContentScope.current,
                     )

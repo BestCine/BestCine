@@ -12,6 +12,7 @@ import com.nuvio.app.features.details.MetaDetailsScreen
 import com.nuvio.app.features.details.PersonDetailScreen
 import com.nuvio.app.features.details.TmdbEntityBrowseScreen
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.tmdb.TmdbEntityKind
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.navigation.DetailRoute
@@ -104,6 +105,9 @@ internal fun DetailsDestination(
     navController: NuvioNavigator,
     onPlay: ContentPlayAction,
     onPlayManually: ContentPlayAction,
+    p2pEnabled: Boolean,
+    openExternalPlayback: suspend (PlayerLaunch) -> Boolean,
+    openExternalStreamUrl: (String) -> Boolean,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
@@ -119,6 +123,22 @@ internal fun DetailsDestination(
         onPlay = onPlay,
         onPlayManually = onPlayManually,
         onOpenMeta = onOpenMeta,
+        renderInlineStreamsPanel = if (isDesktop) {
+            { launch, embeddedHeader, onPanelBack, panelModifier ->
+                EmbeddedDesktopStreamsPanel(
+                    launch = launch,
+                    navController = navController,
+                    p2pEnabled = p2pEnabled,
+                    openExternalPlayback = openExternalPlayback,
+                    openExternalStreamUrl = openExternalStreamUrl,
+                    onBack = onPanelBack,
+                    embeddedHeader = embeddedHeader,
+                    modifier = panelModifier,
+                )
+            }
+        } else {
+            null
+        },
         onCastClick = { person, avatarTransitionKey ->
             val tmdbId = person.tmdbId
             if (tmdbId != null && tmdbId > 0) {

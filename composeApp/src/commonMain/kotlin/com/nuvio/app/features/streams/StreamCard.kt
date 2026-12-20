@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +26,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,31 +85,40 @@ internal fun StreamCard(
     isCurrent: Boolean = false,
     currentLabel: String? = null,
     outlined: Boolean = false,
+    compactDesktopStyle: Boolean = false,
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
     val partyLabel = if (isCurrent) null else LocalStreamHighlight.current(stream)
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(if (compactDesktopStyle) 12.dp else 12.dp)
     val badgeImages = stream.badges.filter { it.imageURL.isNotBlank() }
     val hasBadges = badgeImages.isNotEmpty() || (showFileSizeBadges && stream.behaviorHints.videoSize != null)
     var cardPositionInRoot by remember { mutableStateOf(Offset.Zero) }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val isHovered by rowInteraction.collectIsHoveredAsState()
+    val rowBackground = when {
+        isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        compactDesktopStyle && isHovered -> Color.White.copy(alpha = 0.08f)
+        compactDesktopStyle -> Color.Transparent
+        else -> Color.White.copy(alpha = 0.05f)
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .shadow(
-                elevation = 2.dp,
-                shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = 0.04f),
-                spotColor = Color.Black.copy(alpha = 0.04f),
-            )
-            .clip(cardShape)
-            .background(
-                if (isCurrent) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            .heightIn(min = if (compactDesktopStyle) 56.dp else 68.dp)
+            .then(
+                if (compactDesktopStyle) {
+                    Modifier
                 } else {
-                    Color.White.copy(alpha = 0.05f)
+                    Modifier.shadow(
+                        elevation = 2.dp,
+                        shape = cardShape,
+                        ambientColor = Color.Black.copy(alpha = 0.04f),
+                        spotColor = Color.Black.copy(alpha = 0.04f),
+                    )
                 },
             )
+            .clip(cardShape)
+            .background(rowBackground)
             .then(
                 if (isCurrent || outlined) {
                     Modifier.border(
@@ -125,8 +140,9 @@ internal fun StreamCard(
                     Modifier
                 },
             )
-            .nuvioFocusBorder(cardShape)
             .combinedClickable(
+                interactionSource = rowInteraction,
+                indication = null,
                 enabled = enabled,
                 onClick = onClick,
                 onLongClick = if (isDesktop) null else onLongClick,
@@ -138,7 +154,10 @@ internal fun StreamCard(
                     null
                 },
             )
-            .padding(14.dp),
+            .padding(
+                horizontal = if (compactDesktopStyle) 10.dp else 14.dp,
+                vertical = if (compactDesktopStyle) 9.dp else 14.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -148,12 +167,13 @@ internal fun StreamCard(
                     stream = stream,
                     showFileSizeBadges = showFileSizeBadges,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(if (compactDesktopStyle) 4.dp else 6.dp))
             }
 
             StreamNameWithInstantService(
                 stream = stream,
                 appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
+                singleLineTitle = compactDesktopStyle,
             ) {
                 if (isCurrent && !currentLabel.isNullOrBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
@@ -164,7 +184,7 @@ internal fun StreamCard(
                     Text(
                         text = partyLabel,
                         color = MaterialTheme.colorScheme.primary,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -174,19 +194,23 @@ internal fun StreamCard(
 
             val subtitle = stream.streamSubtitle
             if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(if (compactDesktopStyle) 3.dp else 2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        fontSize = if (compactDesktopStyle) 11.5.sp else 12.sp,
+                        lineHeight = if (compactDesktopStyle) 16.sp else 18.sp,
                     ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (compactDesktopStyle) {
+                        Color.White.copy(alpha = 0.72f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
 
             if (hasBadges && badgePlacement == StreamBadgePlacement.BOTTOM) {
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(if (compactDesktopStyle) 4.dp else 5.dp))
                 StreamCardBadgeRow(
                     badgeImages = badgeImages,
                     stream = stream,
@@ -195,7 +219,7 @@ internal fun StreamCard(
             }
         }
 
-        if (showAddonLogo) {
+        if (showAddonLogo && !compactDesktopStyle) {
             Spacer(modifier = Modifier.width(12.dp))
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -222,8 +246,36 @@ internal fun StreamCard(
         }
 
         if (trailingAction != null) {
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             trailingAction()
+        }
+
+        if (compactDesktopStyle) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isHovered || isCurrent) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+                        } else {
+                            Color.White.copy(alpha = 0.10f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = if (isHovered || isCurrent) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        Color.White.copy(alpha = 0.90f)
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -273,12 +325,25 @@ private fun StreamCardBadgeRow(
 private fun StreamNameWithInstantService(
     stream: StreamItem,
     appendInstantServiceToDefaultName: Boolean,
+    singleLineTitle: Boolean = false,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
+    val displayLabel = remember(stream.streamLabel, singleLineTitle) {
+        if (singleLineTitle) {
+            stream.streamLabel
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .split(' ')
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+        } else {
+            stream.streamLabel
+        }
+    }
     val nameStyle = MaterialTheme.typography.bodyMedium.copy(
-        fontSize = 14.sp,
+        fontSize = if (singleLineTitle) 13.5.sp else 14.sp,
         fontWeight = FontWeight.Bold,
-        lineHeight = 20.sp,
+        lineHeight = if (singleLineTitle) 18.sp else 20.sp,
         letterSpacing = 0.sp,
     )
     val instantLabel = if (appendInstantServiceToDefaultName) {
@@ -287,7 +352,7 @@ private fun StreamNameWithInstantService(
         null
     }
     val showInstantLabel = instantLabel != null
-    val visibleState = remember(stream.streamLabel) {
+    val visibleState = remember(displayLabel) {
         MutableTransitionState(showInstantLabel)
     }
     visibleState.targetState = showInstantLabel
@@ -297,10 +362,12 @@ private fun StreamNameWithInstantService(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = stream.streamLabel,
+            text = displayLabel,
             modifier = Modifier.weight(1f, fill = false),
             style = nameStyle,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (singleLineTitle) Color.White.copy(alpha = 0.96f) else MaterialTheme.colorScheme.onSurface,
+            maxLines = if (singleLineTitle) 1 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
         )
         AnimatedVisibility(
             visibleState = visibleState,

@@ -47,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -756,15 +757,15 @@ private class IosDlnaHttpProxy private constructor(
                 configureSession {
                     requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData
                     URLCache = null
-                    timeoutIntervalForRequest = if (isLiveStream) 18.0 else 90.0
+                    timeoutIntervalForRequest = 18.0
                     timeoutIntervalForResource = 60.0 * 60.0 * 12.0
                     allowsCellularAccess = true
                 }
             }
             install(HttpTimeout) {
                 requestTimeoutMillis = Long.MAX_VALUE
-                connectTimeoutMillis = if (isLiveStream) 8_000L else 15_000L
-                socketTimeoutMillis = if (isLiveStream) 18_000L else 90_000L
+                connectTimeoutMillis = if (isLiveStream) 8_000L else 10_000L
+                socketTimeoutMillis = 18_000L
             }
         }
     }
@@ -997,219 +998,319 @@ private class IosDlnaHttpProxy private constructor(
         writeAll(clientFd, headerBlock.encodeToByteArray())
     }
 
+    private class VolatileFlag(
+        @Volatile var value: Boolean = false,
+    )
+
     private suspend fun handleVodGet(clientFd: Int, rangeHeader: String?, dlnaFeatures: String) {
         var resumeUrl = defaultUrl
         var startOffset = 0L
         var endOffset = -1L
         var expectedLength = -1L
-        var bytesSent = 0L
-        var clientDisconnected = false
+        var upstreamBytesRead = 0L
+        val clientDisconnected = VolatileFlag(false)
         var upstreamReadError = false
         var handledHls = false
+        var initialHlsData: Pair<String, String>? = null
         var headersSentToClient = false
         var lastErrorStatus = 502
+        var chunkChannel: Channel<ByteArray>? = null
+        var writerJob: Job? = null
 
-        // Até 3 tentativas na conexão inicial de VOD (alinhado ao Android/Desktop),
-        // evitando falhas aleatórias quando a CDN oscila ou redireciona.
-        var initialAttempt = 0
-        while (running && initialAttempt < 3 && !headersSentToClient && !handledHls && !clientDisconnected) {
-            initialAttempt += 1
-            var retryableFailure = false
-
-            runCatching {
-                executeStreamWithRedirects(
-                    client = streamHttpClient,
-                    initialUrl = defaultUrl,
-                    rangeHeader = rangeHeader,
-                    forceIdentityEncoding = true,
-                ) { resp, finalUrl ->
-                    val statusCode = resp.status.value
-                    if (statusCode !in 200..299) {
-                        lastErrorStatus = statusCode
-                        lastDiagnostic = "GET origem retornou HTTP $statusCode (tentativa $initialAttempt)"
-                        if (statusCode >= 500 || statusCode == 429 || statusCode == 408) {
-                            retryableFailure = true
-                            return@executeStreamWithRedirects
-                        }
-                        writeAll(clientFd, "HTTP/1.1 $statusCode Error\r\nConnection: close\r\n\r\n".encodeToByteArray())
-                        clientDisconnected = true
-                        return@executeStreamWithRedirects
-                    }
-
-                    val rawMime = resp.headers["Content-Type"]
-                    resumeUrl = finalUrl
-                    val channel = resp.bodyAsChannel()
-                    val probeBuf = ByteArray(4096)
-                    val probeRead = channel.readAvailable(probeBuf, 0, probeBuf.size).coerceAtLeast(0)
-                    val maybeTextHls = rawMime.orEmpty().contains("mpegurl", ignoreCase = true) ||
-                        finalUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
-                        looksLikeM3u8Prefix(probeBuf, probeRead)
-                    val probeText = if (maybeTextHls && probeRead > 0) {
-                        probeBuf.decodeToString(0, probeRead).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-                    } else {
-                        ""
-                    }
-                    val isHls = probeText.startsWith("#EXTM3U") ||
-                        rawMime.orEmpty().contains("mpegurl", ignoreCase = true) ||
-                        finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
-
-                    if (isHls) {
-                        handledHls = true
-                        lastDiagnostic = "GET VOD HLS -> video/mp2t"
-                        val rest = readRemainingText(probeBuf, probeRead, channel)
-                        streamHlsAsMpegTs(
-                            initialText = rest,
-                            initialUrl = finalUrl,
-                            clientFd = clientFd,
-                            dlnaFeatures = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
-                            normalizer = BestCineMpegTsTools.MpegTsNormalizer(),
-                            alreadySentHeaders = false,
-                        )
-                        return@executeStreamWithRedirects
-                    }
-
-                    val safeMime = normalizeVideoMime(rawMime, defaultContentType)
-                    val contentLength = resp.contentLength() ?: -1L
-                    val contentRange = resp.headers["Content-Range"]
-                    val parsedRange = parseContentRangeBounds(contentRange)
-                    if (parsedRange != null) {
-                        startOffset = parsedRange.first
-                        endOffset = parsedRange.second
-                        expectedLength = (endOffset - startOffset + 1L).coerceAtLeast(0L)
-                    } else {
-                        val reqBounds = parseRequestRangeBounds(rangeHeader)
-                        startOffset = reqBounds?.first ?: 0L
-                        endOffset = reqBounds?.second ?: if (contentLength > 0L) startOffset + contentLength - 1L else -1L
-                        expectedLength = contentLength
-                    }
-
-                    val statusMsg = if (statusCode == 206) "Partial Content" else "OK"
-                    lastDiagnostic = "GET -> HTTP $statusCode ($safeMime)"
-
-                    val headerBlock = buildString {
-                        append("HTTP/1.1 $statusCode $statusMsg\r\n")
-                        append("Content-Type: $safeMime\r\n")
-                        if (contentLength >= 0L) append("Content-Length: $contentLength\r\n")
-                        if (!contentRange.isNullOrBlank()) append("Content-Range: $contentRange\r\n")
-                        append("Accept-Ranges: bytes\r\n")
-                        append("Access-Control-Allow-Origin: *\r\n")
-                        append("transferMode.dlna.org: Streaming\r\n")
-                        append("contentFeatures.dlna.org: $dlnaFeatures\r\n")
-                        append("Connection: close\r\n\r\n")
-                    }
-                    if (!writeAll(clientFd, headerBlock.encodeToByteArray())) {
-                        clientDisconnected = true
-                        return@executeStreamWithRedirects
-                    }
-                    headersSentToClient = true
-                    if (probeRead > 0) {
-                        if (!writeAll(clientFd, probeBuf, probeRead)) {
-                            clientDisconnected = true
-                            return@executeStreamWithRedirects
-                        }
-                        bytesSent += probeRead
-                    }
-
-                    val buffer = ByteArray(32 * 1024)
-                    while (running) {
-                        val read = channel.readAvailable(buffer, 0, buffer.size)
-                        if (read <= 0) break
-                        if (!writeAll(clientFd, buffer, read)) {
-                            clientDisconnected = true
-                            break
-                        }
-                        bytesSent += read
-                    }
-                }
-            }.onFailure { ex ->
-                lastDiagnostic = "GET falha na origem (tentativa $initialAttempt): ${ex.message}"
-                if (headersSentToClient) {
-                    upstreamReadError = true
-                } else {
-                    retryableFailure = true
+        suspend fun emitChunk(bytes: ByteArray, length: Int): Boolean {
+            val ch = chunkChannel
+            if (ch != null) {
+                if (clientDisconnected.value || !running) return false
+                return try {
+                    val copy = if (length == bytes.size) bytes.copyOf() else bytes.copyOf(length)
+                    ch.send(copy)
+                    true
+                } catch (_: Throwable) {
+                    clientDisconnected.value = true
+                    false
                 }
             }
-
-            if (retryableFailure && !headersSentToClient && !clientDisconnected && initialAttempt < 3) {
-                delay(450L * initialAttempt)
+            if (!writeAll(clientFd, bytes, length)) {
+                clientDisconnected.value = true
+                return false
             }
+            return true
         }
 
-        if (handledHls || clientDisconnected) return
-        if (!headersSentToClient) {
-            writeAll(clientFd, "HTTP/1.1 $lastErrorStatus Bad Gateway\r\nConnection: close\r\n\r\n".encodeToByteArray())
-            return
-        }
+        try {
+            // Até 3 tentativas na conexão inicial de VOD (alinhado ao Android/Desktop),
+            // evitando falhas aleatórias quando a CDN oscila ou redireciona.
+            var initialAttempt = 0
+            while (running && initialAttempt < 3 && !headersSentToClient && !handledHls && !clientDisconnected.value) {
+                initialAttempt += 1
+                var retryableFailure = false
 
-        // Reconexão transparente por Range no iOS/iPadOS caso a CDN encerre a conexão no meio do vídeo
-        var resumeRetries = 0
-        while (
-            running &&
-            !clientDisconnected &&
-            resumeRetries < 30 &&
-            (
-                (expectedLength > 0L && bytesSent < expectedLength) ||
-                    (expectedLength <= 0L && upstreamReadError && bytesSent > 0L)
-                )
-        ) {
-            val nextOffset = startOffset + bytesSent
-            val resumeRange = if (endOffset >= nextOffset) {
-                "bytes=$nextOffset-$endOffset"
-            } else {
-                "bytes=$nextOffset-"
-            }
-            val candidates = if (resumeRetries % 2 == 0 && resumeUrl != defaultUrl) {
-                listOf(resumeUrl, defaultUrl)
-            } else {
-                listOf(defaultUrl)
-            }
-            var chunkBytes = 0L
-            upstreamReadError = false
-
-            for (targetUrl in candidates) {
-                if (!running || clientDisconnected) break
-                var accepted = false
                 runCatching {
                     executeStreamWithRedirects(
                         client = streamHttpClient,
-                        initialUrl = targetUrl,
-                        rangeHeader = resumeRange,
+                        initialUrl = defaultUrl,
+                        rangeHeader = rangeHeader,
                         forceIdentityEncoding = true,
                     ) { resp, finalUrl ->
-                        val validResume = (resp.status.value == 206) || (resp.status.value == 200 && nextOffset == 0L)
-                        if (!validResume) return@executeStreamWithRedirects
-                        accepted = true
+                        val statusCode = resp.status.value
+                        if (statusCode !in 200..299) {
+                            lastErrorStatus = statusCode
+                            lastDiagnostic = "GET origem retornou HTTP $statusCode (tentativa $initialAttempt)"
+                            if (statusCode >= 500 || statusCode == 429 || statusCode == 408) {
+                                retryableFailure = true
+                                return@executeStreamWithRedirects
+                            }
+                            writeAll(clientFd, "HTTP/1.1 $statusCode Error\r\nConnection: close\r\n\r\n".encodeToByteArray())
+                            clientDisconnected.value = true
+                            return@executeStreamWithRedirects
+                        }
+
+                        val rawMime = resp.headers["Content-Type"]
                         resumeUrl = finalUrl
                         val channel = resp.bodyAsChannel()
-                        val buffer = ByteArray(32 * 1024)
-                        while (running && (expectedLength <= 0L || bytesSent < expectedLength)) {
+                        val probeBuf = ByteArray(4096)
+                        val probeRead = channel.readAvailable(probeBuf, 0, probeBuf.size).coerceAtLeast(0)
+                        val maybeTextHls = rawMime.orEmpty().contains("mpegurl", ignoreCase = true) ||
+                            finalUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
+                            looksLikeM3u8Prefix(probeBuf, probeRead)
+                        val probeText = if (maybeTextHls && probeRead > 0) {
+                            probeBuf.decodeToString(0, probeRead).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                        } else {
+                            ""
+                        }
+                        val isHls = probeText.startsWith("#EXTM3U") ||
+                            rawMime.orEmpty().contains("mpegurl", ignoreCase = true) ||
+                            finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
+
+                        if (isHls) {
+                            handledHls = true
+                            lastDiagnostic = "GET VOD HLS -> video/mp2t (keepalive)"
+                            val rest = readRemainingText(probeBuf, probeRead, channel)
+                            // Captura a playlist e fecha a resposta HTTP inicial antes do loop HLS
+                            initialHlsData = finalUrl to rest
+                            return@executeStreamWithRedirects
+                        }
+
+                        val safeMime = normalizeVideoMime(rawMime, defaultContentType)
+                        val contentLength = resp.contentLength() ?: -1L
+                        val contentRange = resp.headers["Content-Range"]
+                        val parsedRange = parseContentRangeBounds(contentRange)
+                        if (parsedRange != null) {
+                            startOffset = parsedRange.first
+                            endOffset = parsedRange.second
+                            expectedLength = (endOffset - startOffset + 1L).coerceAtLeast(0L)
+                        } else {
+                            val reqBounds = parseRequestRangeBounds(rangeHeader)
+                            startOffset = reqBounds?.first ?: 0L
+                            endOffset = reqBounds?.second ?: if (contentLength > 0L) startOffset + contentLength - 1L else -1L
+                            expectedLength = contentLength
+                        }
+
+                        val statusMsg = if (statusCode == 206) "Partial Content" else "OK"
+                        lastDiagnostic = "GET -> HTTP $statusCode ($safeMime)"
+
+                        val headerBlock = buildString {
+                            append("HTTP/1.1 $statusCode $statusMsg\r\n")
+                            append("Content-Type: $safeMime\r\n")
+                            if (contentLength >= 0L) append("Content-Length: $contentLength\r\n")
+                            if (!contentRange.isNullOrBlank()) append("Content-Range: $contentRange\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            append("Access-Control-Allow-Origin: *\r\n")
+                            append("transferMode.dlna.org: Streaming\r\n")
+                            append("contentFeatures.dlna.org: $dlnaFeatures\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        if (!writeAll(clientFd, headerBlock.encodeToByteArray())) {
+                            clientDisconnected.value = true
+                            return@executeStreamWithRedirects
+                        }
+                        headersSentToClient = true
+
+                        // Buffer assíncrono (~4 MB = 64 x 64 KB) para absorver oscilações de rede/CDN e retomadas pós-pausa
+                        val useAsyncBuffer = expectedLength <= 0L || expectedLength > 256 * 1024L
+                        if (useAsyncBuffer) {
+                            val ch = Channel<ByteArray>(capacity = 64)
+                            chunkChannel = ch
+                            writerJob = scope.launch {
+                                for (chunk in ch) {
+                                    if (!running || clientDisconnected.value) break
+                                    if (!writeAll(clientFd, chunk)) {
+                                        clientDisconnected.value = true
+                                        ch.cancel()
+                                        break
+                                    }
+                                }
+                            }
+                        }
+
+                        if (probeRead > 0) {
+                            val probeEmit = if (expectedLength > 0L) {
+                                minOf(probeRead.toLong(), expectedLength).toInt()
+                            } else {
+                                probeRead
+                            }
+                            if (probeEmit > 0) {
+                                if (!emitChunk(probeBuf, probeEmit)) {
+                                    return@executeStreamWithRedirects
+                                }
+                                upstreamBytesRead += probeEmit
+                            }
+                        }
+
+                        val buffer = ByteArray(64 * 1024)
+                        while (running && !clientDisconnected.value && (expectedLength <= 0L || upstreamBytesRead < expectedLength)) {
                             val toRead = if (expectedLength > 0L) {
-                                minOf(buffer.size.toLong(), expectedLength - bytesSent).toInt()
+                                minOf(buffer.size.toLong(), expectedLength - upstreamBytesRead).toInt()
                             } else {
                                 buffer.size
                             }
                             val read = channel.readAvailable(buffer, 0, toRead)
                             if (read <= 0) break
-                            if (!writeAll(clientFd, buffer, read)) {
-                                clientDisconnected = true
+                            if (!emitChunk(buffer, read)) {
                                 break
                             }
-                            bytesSent += read
-                            chunkBytes += read
+                            upstreamBytesRead += read
                         }
                     }
-                }.onFailure {
-                    if (accepted) upstreamReadError = true
+                }.onFailure { ex ->
+                    lastDiagnostic = "GET falha na origem (tentativa $initialAttempt): ${ex.message}"
+                    if (headersSentToClient) {
+                        if (!clientDisconnected.value) upstreamReadError = true
+                    } else {
+                        retryableFailure = true
+                    }
                 }
-                if (accepted || clientDisconnected) break
+
+                if (retryableFailure && !headersSentToClient && !clientDisconnected.value && initialAttempt < 3) {
+                    delay(450L * initialAttempt)
+                }
             }
 
-            if (clientDisconnected) return
-            if (chunkBytes >= 64 * 1024L) {
-                resumeRetries = 0
+            val hlsStart = initialHlsData
+            if (hlsStart != null) {
+                val myGen = synchronized(writeLock) {
+                    activeLiveClientGen += 1
+                    activeLiveClientGen
+                }
+                fun isStillActiveClient(): Boolean =
+                    running && activeLiveClientGen == myGen && liveClientFailedGen != myGen
+
+                lastClientWriteAtMs = currentTimeMillisIos()
+                val keepaliveJob = scope.launch {
+                    while (isStillActiveClient()) {
+                        delay(500L)
+                        if (!isStillActiveClient()) break
+                        if (liveHeadersReadyGen == myGen && (currentTimeMillisIos() - lastClientWriteAtMs) >= 1_500L) {
+                            if (!writeAll(clientFd, BestCineMpegTsTools.NULL_PACKET, clientGen = myGen)) {
+                                liveClientFailedGen = myGen
+                                break
+                            }
+                        }
+                    }
+                }
+                try {
+                    streamHlsAsMpegTs(
+                        initialText = hlsStart.second,
+                        initialUrl = hlsStart.first,
+                        clientFd = clientFd,
+                        dlnaFeatures = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+                        normalizer = BestCineMpegTsTools.MpegTsNormalizer(),
+                        alreadySentHeaders = false,
+                        clientGen = myGen,
+                    )
+                } finally {
+                    if (liveHeadersReadyGen == myGen) {
+                        liveHeadersReadyGen = 0
+                    }
+                    keepaliveJob.cancel()
+                }
+                return
+            }
+
+            if (handledHls || clientDisconnected.value) return
+            if (!headersSentToClient) {
+                writeAll(clientFd, "HTTP/1.1 $lastErrorStatus Bad Gateway\r\nConnection: close\r\n\r\n".encodeToByteArray())
+                return
+            }
+
+            // Reconexão transparente por Range no iOS/iPadOS mantendo o buffer local abastecido para a TV
+            var resumeRetries = 0
+            while (
+                running &&
+                !clientDisconnected.value &&
+                resumeRetries < 40 &&
+                (
+                    (expectedLength > 0L && upstreamBytesRead < expectedLength) ||
+                        (expectedLength <= 0L && upstreamReadError && upstreamBytesRead > 0L)
+                    )
+            ) {
+                val nextOffset = startOffset + upstreamBytesRead
+                val resumeRange = if (endOffset >= nextOffset) {
+                    "bytes=$nextOffset-$endOffset"
+                } else {
+                    "bytes=$nextOffset-"
+                }
+                val candidates = if (resumeRetries % 2 == 0 && resumeUrl != defaultUrl) {
+                    listOf(resumeUrl, defaultUrl)
+                } else {
+                    listOf(defaultUrl)
+                }
+                var chunkBytes = 0L
+                upstreamReadError = false
+
+                for (targetUrl in candidates) {
+                    if (!running || clientDisconnected.value) break
+                    var accepted = false
+                    runCatching {
+                        executeStreamWithRedirects(
+                            client = streamHttpClient,
+                            initialUrl = targetUrl,
+                            rangeHeader = resumeRange,
+                            forceIdentityEncoding = true,
+                            forceCloseConnection = resumeRetries > 0,
+                        ) { resp, finalUrl ->
+                            val validResume = (resp.status.value == 206) || (resp.status.value == 200 && nextOffset == 0L)
+                            if (!validResume) return@executeStreamWithRedirects
+                            accepted = true
+                            resumeUrl = finalUrl
+                            val channel = resp.bodyAsChannel()
+                            val buffer = ByteArray(64 * 1024)
+                            while (running && !clientDisconnected.value && (expectedLength <= 0L || upstreamBytesRead < expectedLength)) {
+                                val toRead = if (expectedLength > 0L) {
+                                    minOf(buffer.size.toLong(), expectedLength - upstreamBytesRead).toInt()
+                                } else {
+                                    buffer.size
+                                }
+                                val read = channel.readAvailable(buffer, 0, toRead)
+                                if (read <= 0) break
+                                if (!emitChunk(buffer, read)) {
+                                    break
+                                }
+                                upstreamBytesRead += read
+                                chunkBytes += read
+                            }
+                        }
+                    }.onFailure {
+                        if (accepted && !clientDisconnected.value) upstreamReadError = true
+                    }
+                    if (accepted || clientDisconnected.value) break
+                }
+
+                if (clientDisconnected.value) return
+                if (chunkBytes >= 64 * 1024L) {
+                    resumeRetries = 0
+                } else {
+                    resumeRetries += 1
+                    delay(minOf(400L + resumeRetries * 250L, 2_000L))
+                }
+            }
+        } finally {
+            if (clientDisconnected.value || !running) {
+                chunkChannel?.cancel()
+                writerJob?.cancel()
             } else {
-                resumeRetries += 1
-                delay(650L * minOf(resumeRetries, 5))
+                chunkChannel?.close()
+                writerJob?.join()
             }
         }
     }

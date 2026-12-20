@@ -117,6 +117,17 @@ internal actual object BestCinePlatformStorage {
         fallbackMemoryTvRecents = fallbackMemoryTvRecents + (profileId to cleaned)
         prefs()?.edit()?.putString("tv_recent_channel_keys_p$profileId", cleaned.joinToString("\n"))?.apply()
     }
+
+    @Volatile
+    private var fallbackMemoryTvPreferredSources: String? = null
+
+    actual fun loadTvPreferredSourceMapJson(): String? =
+        prefs()?.getString("tv_preferred_source_map_json", null) ?: fallbackMemoryTvPreferredSources
+
+    actual fun saveTvPreferredSourceMapJson(payload: String) {
+        fallbackMemoryTvPreferredSources = payload
+        prefs()?.edit()?.putString("tv_preferred_source_map_json", payload)?.apply()
+    }
 }
 
 internal actual object BestCinePlatformAuth {

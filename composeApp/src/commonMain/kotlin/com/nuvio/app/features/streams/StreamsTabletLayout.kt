@@ -4,6 +4,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -169,7 +170,10 @@ internal fun TabletStreamsLayout(
             maxHeight.value,
             StreamResultsWideArtworkAspectRatio,
         ).dp
-        val resultsWidth = (baseArtworkWidth * 0.6f).coerceAtMost(maxWidth)
+        val desktopPanelWidth = (maxWidth * 0.30f)
+            .coerceIn(376.dp, 428.dp)
+            .coerceAtMost((maxWidth - 48.dp).coerceAtLeast(300.dp))
+        val leftInfoWidth = (maxWidth - desktopPanelWidth - 36.dp).coerceAtLeast(220.dp)
         val artworkModifier = if (useWideArtworkFrame) {
             Modifier
                 .align(Alignment.CenterStart)
@@ -232,9 +236,9 @@ internal fun TabletStreamsLayout(
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .width(if (isWideLayout) artworkWidth else maxWidth * 0.4f)
+                .width(leftInfoWidth)
                 .fillMaxHeight()
-                .padding(24.dp),
+                .padding(horizontal = 40.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (isEpisode && seasonNumber != null && episodeNumber != null) {
@@ -253,41 +257,47 @@ internal fun TabletStreamsLayout(
             }
         }
 
+        val desktopPanelShape = RoundedCornerShape(20.dp)
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .width(if (isWideLayout) resultsWidth else maxWidth * 0.6f)
+                .width(desktopPanelWidth)
                 .fillMaxHeight()
                 .padding(
                     top = if (isIos) 20.dp else 60.dp,
-                    end = 12.dp,
-                    bottom = 12.dp,
+                    end = 20.dp,
+                    bottom = 20.dp,
                 ),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(desktopPanelShape)
                     .hazeEffect(state = hazeState) {
                         inputScale = HazeInputScale.Fixed(0.66f)
-                        blurRadius = 56.dp
+                        blurRadius = 48.dp
                     }
-                    .background(Color.Black.copy(alpha = 0.36f)),
+                    .background(Color(0xFF0A1219).copy(alpha = 0.80f))
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.08f),
+                        shape = desktopPanelShape,
+                    ),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp),
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
                 ) {
                     if ((resumePositionMs != null && resumePositionMs > 0L) || (resumeProgressFraction != null && resumeProgressFraction > 0f)) {
                         ResumeBanner(
                             positionMs = resumePositionMs,
                             progressFraction = resumeProgressFraction,
-                            modifier = Modifier.padding(bottom = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
 
-                    ProviderFilterRow(
+                    DesktopProviderDropdownRow(
                         groups = uiState.groups,
                         selectedFilter = uiState.selectedFilter,
                         onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
@@ -304,7 +314,7 @@ internal fun TabletStreamsLayout(
 
                     ActiveScrapersStatusBlock(
                         groups = uiState.groups,
-                        modifier = Modifier.padding(bottom = 4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
 
                     StreamList(
@@ -321,6 +331,7 @@ internal fun TabletStreamsLayout(
                         onStreamDownload = onStreamDownload,
                         downloadItemForStream = downloadItemForStream,
                         resolvingDownloadStreamKey = resolvingDownloadStreamKey,
+                        compactDesktopStyle = true,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -659,7 +670,7 @@ private fun TabletEpisodeInfoPanel(
 }
 
 @Composable
-private fun ActiveScrapersStatusBlock(
+internal fun ActiveScrapersStatusBlock(
     groups: List<AddonStreamGroup>,
     modifier: Modifier = Modifier,
 ) {

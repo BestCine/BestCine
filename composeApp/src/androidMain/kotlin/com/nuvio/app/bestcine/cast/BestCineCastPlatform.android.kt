@@ -21,6 +21,7 @@ import com.nuvio.app.bestcine.BestCineAndroidContext
 import com.nuvio.app.bestcine.dns.BestCineDohDns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,10 +41,12 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
@@ -340,11 +343,11 @@ private class AndroidDlnaHttpProxy(
             if (isLiveStream) {
                 ConnectionPool(1, 5, TimeUnit.SECONDS)
             } else {
-                ConnectionPool(4, 30, TimeUnit.SECONDS)
+                ConnectionPool(4, 15, TimeUnit.SECONDS)
             },
         )
-        .connectTimeout(if (isLiveStream) 8 else 15, TimeUnit.SECONDS)
-        .readTimeout(if (isLiveStream) 18 else 90, TimeUnit.SECONDS)
+        .connectTimeout(if (isLiveStream) 8 else 10, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -600,7 +603,13 @@ private class AndroidDlnaHttpProxy(
     }
 
     private fun handleVodGet(out: OutputStream, rangeHeader: String?, dlnaFeatures: String) {
-        val resp = openUpstreamWithRetry(defaultUrl, rangeHeader = rangeHeader, maxAttempts = 3)
+        val activeCall = AtomicReference<Call?>(null)
+        val resp = openUpstreamWithRetry(
+            url = defaultUrl,
+            rangeHeader = rangeHeader,
+            maxAttempts = 3,
+            onCallCreated = { activeCall.set(it) },
+        )
         if (resp == null) {
             runCatching {
                 out.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
@@ -609,20 +618,19 @@ private class AndroidDlnaHttpProxy(
             return
         }
 
+        var respOwnedByProducer = false
         var resumeUrl = defaultUrl
         var startOffset = 0L
         var endOffset = -1L
         var expectedLength = -1L
-        var bytesSent = 0L
-        var clientDisconnected = false
-        var upstreamReadError = false
+        var initialHlsData: Pair<String, String>? = null
 
-        resp.use { r ->
-            val statusCode = r.code
-            val rawMime = r.header("Content-Type")
-            val finalUrl = r.request.url.toString()
+        try {
+            val statusCode = resp.code
+            val rawMime = resp.header("Content-Type")
+            val finalUrl = resp.request.url.toString()
             resumeUrl = finalUrl
-            val body = r.body
+            val body = resp.body
             if (body == null || statusCode !in 200..299) {
                 lastDiagnostic = "GET origem retornou HTTP $statusCode"
                 runCatching {
@@ -643,158 +651,290 @@ private class AndroidDlnaHttpProxy(
                 finalUrl.substringBefore('?').lowercase().endsWith(".m3u8")
 
             if (isHls) {
-                lastDiagnostic = "GET VOD HLS -> video/mp2t"
+                lastDiagnostic = "GET VOD HLS -> video/mp2t (keepalive)"
                 val initialPlaylist = input.bufferedReader(StandardCharsets.UTF_8).readText()
+                // Captura a playlist e fecha `resp` imediatamente antes do loop HLS (evita socket CloseWait preso)
+                initialHlsData = finalUrl to initialPlaylist
+                runCatching { resp.close() }
+                respOwnedByProducer = true
+            } else {
+                val safeMime = normalizeVideoMime(rawMime, defaultContentType)
+                val contentLength = body.contentLength()
+                val contentRange = resp.header("Content-Range")
+                val parsedRange = parseContentRangeBounds(contentRange)
+                if (parsedRange != null) {
+                    startOffset = parsedRange.first
+                    endOffset = parsedRange.second
+                    expectedLength = (endOffset - startOffset + 1L).coerceAtLeast(0L)
+                } else {
+                    val reqBounds = parseRequestRangeBounds(rangeHeader)
+                    startOffset = reqBounds?.first ?: 0L
+                    endOffset = reqBounds?.second ?: if (contentLength > 0L) startOffset + contentLength - 1L else -1L
+                    expectedLength = contentLength
+                }
+
+                val statusMsg = if (statusCode == 206) "Partial Content" else "OK"
+                lastDiagnostic = "GET -> HTTP $statusCode ($safeMime)"
+
+                val headerBlock = buildString {
+                    append("HTTP/1.1 $statusCode $statusMsg\r\n")
+                    append("Content-Type: $safeMime\r\n")
+                    if (contentLength >= 0L) append("Content-Length: $contentLength\r\n")
+                    if (!contentRange.isNullOrBlank()) append("Content-Range: $contentRange\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    append("Access-Control-Allow-Origin: *\r\n")
+                    append("transferMode.dlna.org: Streaming\r\n")
+                    append("contentFeatures.dlna.org: $dlnaFeatures\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                try {
+                    out.write(headerBlock.toByteArray(StandardCharsets.ISO_8859_1))
+                    out.flush()
+                } catch (_: Throwable) {
+                    return
+                }
+
+                // Probes curtos (ex.: cabeçalho/moov atom de MP4 <= 256 KB): entrega direta sem criar thread extra
+                if (expectedLength in 1..(256 * 1024L)) {
+                    val buffer = ByteArray(32 * 1024)
+                    var sent = 0L
+                    while (running && sent < expectedLength) {
+                        val toRead = minOf(buffer.size.toLong(), expectedLength - sent).toInt()
+                        val read = try {
+                            input.read(buffer, 0, toRead)
+                        } catch (_: Throwable) {
+                            -1
+                        }
+                        if (read <= 0) break
+                        try {
+                            out.write(buffer, 0, read)
+                            sent += read
+                        } catch (_: Throwable) {
+                            break
+                        }
+                    }
+                    runCatching { out.flush() }
+                    return
+                }
+
+                // Buffer assíncrono de pré-leitura (~4 MB = 64 x 64 KB) + reconexão transparente por Range:
+                // absorve oscilações de internet/CDN e retomadas pós-pausa sem deixar a Smart TV sem bytes.
+                val queue = ArrayBlockingQueue<ByteArray>(64)
+                val eofSentinel = ByteArray(0)
+                val clientDisconnected = AtomicBoolean(false)
+                val producerFinished = AtomicBoolean(false)
+
+                fun abortProducer() {
+                    clientDisconnected.set(true)
+                    activeCall.getAndSet(null)?.cancel()
+                }
+
+                fun enqueueChunk(chunk: ByteArray): Boolean {
+                    while (running && !clientDisconnected.get()) {
+                        try {
+                            if (queue.offer(chunk, 250L, TimeUnit.MILLISECONDS)) return true
+                        } catch (_: InterruptedException) {
+                            return false
+                        }
+                    }
+                    return false
+                }
+
+                respOwnedByProducer = true
+                val producerFuture = try {
+                    executor.submit {
+                        var upstreamBytesRead = 0L
+                        var upstreamReadError = false
+                        try {
+                            resp.use {
+                                val buffer = ByteArray(64 * 1024)
+                                while (running && !clientDisconnected.get() && (expectedLength <= 0L || upstreamBytesRead < expectedLength)) {
+                                    val toRead = if (expectedLength > 0L) {
+                                        minOf(buffer.size.toLong(), expectedLength - upstreamBytesRead).toInt()
+                                    } else {
+                                        buffer.size
+                                    }
+                                    val read = try {
+                                        input.read(buffer, 0, toRead)
+                                    } catch (_: Throwable) {
+                                        upstreamReadError = true
+                                        -1
+                                    }
+                                    if (read <= 0) break
+                                    if (!enqueueChunk(buffer.copyOf(read))) return@submit
+                                    upstreamBytesRead += read
+                                }
+                            }
+
+                            // Reconexão transparente por Range mantendo o buffer local abastecido para a TV
+                            var resumeRetries = 0
+                            while (
+                                running &&
+                                !clientDisconnected.get() &&
+                                resumeRetries < 40 &&
+                                (
+                                    (expectedLength > 0L && upstreamBytesRead < expectedLength) ||
+                                        (expectedLength <= 0L && upstreamReadError && upstreamBytesRead > 0L)
+                                    )
+                            ) {
+                                evictIdleUpstreamConnections()
+                                val nextOffset = startOffset + upstreamBytesRead
+                                val resumeRange = if (endOffset >= nextOffset) {
+                                    "bytes=$nextOffset-$endOffset"
+                                } else {
+                                    "bytes=$nextOffset-"
+                                }
+                                val targetUrl = if (resumeRetries % 2 == 0) resumeUrl else defaultUrl
+                                val forceClose = resumeRetries > 0
+                                lastDiagnostic = "VOD retomando em byte $nextOffset/$expectedLength (tentativa ${resumeRetries + 1})"
+
+                                var resumed = openUpstreamWithRetry(
+                                    url = targetUrl,
+                                    rangeHeader = resumeRange,
+                                    maxAttempts = 2,
+                                    forceCloseConnection = forceClose,
+                                    onCallCreated = { activeCall.set(it) },
+                                )
+                                if (resumed != null && resumed.code != 206 && !(resumed.code == 200 && nextOffset == 0L)) {
+                                    runCatching { resumed.close() }
+                                    resumed = null
+                                }
+                                if (resumed == null && targetUrl != defaultUrl && !clientDisconnected.get()) {
+                                    resumed = openUpstreamWithRetry(
+                                        url = defaultUrl,
+                                        rangeHeader = resumeRange,
+                                        maxAttempts = 2,
+                                        forceCloseConnection = true,
+                                        onCallCreated = { activeCall.set(it) },
+                                    )
+                                }
+
+                                if (resumed == null) {
+                                    resumeRetries += 1
+                                    if (clientDisconnected.get() || !safeSleep(minOf(400L + resumeRetries * 250L, 2_000L))) return@submit
+                                    continue
+                                }
+
+                                var chunkBytes = 0L
+                                upstreamReadError = false
+                                resumed.use { r ->
+                                    val rBody = r.body
+                                    val validResume = (r.code == 206) || (r.code == 200 && nextOffset == 0L)
+                                    if (!validResume || rBody == null) {
+                                        resumeRetries += 1
+                                        return@use
+                                    }
+                                    resumeUrl = r.request.url.toString()
+                                    val rInput = BufferedInputStream(rBody.byteStream(), 64 * 1024)
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (running && !clientDisconnected.get() && (expectedLength <= 0L || upstreamBytesRead < expectedLength)) {
+                                        val toRead = if (expectedLength > 0L) {
+                                            minOf(buffer.size.toLong(), expectedLength - upstreamBytesRead).toInt()
+                                        } else {
+                                            buffer.size
+                                        }
+                                        val read = try {
+                                            rInput.read(buffer, 0, toRead)
+                                        } catch (_: Throwable) {
+                                            upstreamReadError = true
+                                            -1
+                                        }
+                                        if (read <= 0) break
+                                        if (!enqueueChunk(buffer.copyOf(read))) return@submit
+                                        upstreamBytesRead += read
+                                        chunkBytes += read
+                                    }
+                                }
+
+                                if (clientDisconnected.get()) return@submit
+                                if (chunkBytes >= 64 * 1024L) {
+                                    resumeRetries = 0
+                                } else {
+                                    resumeRetries += 1
+                                    if (!safeSleep(minOf(400L + resumeRetries * 250L, 2_000L))) return@submit
+                                }
+                            }
+                        } finally {
+                            activeCall.set(null)
+                            producerFinished.set(true)
+                            while (running && !clientDisconnected.get()) {
+                                try {
+                                    if (queue.offer(eofSentinel, 200L, TimeUnit.MILLISECONDS)) break
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                } catch (ex: Throwable) {
+                    respOwnedByProducer = false
+                    throw ex
+                }
+
+                try {
+                    while (running && !clientDisconnected.get()) {
+                        val chunk = try {
+                            queue.poll(500L, TimeUnit.MILLISECONDS)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        if (chunk == null) {
+                            if (producerFinished.get() && queue.isEmpty()) break
+                            continue
+                        }
+                        if (chunk === eofSentinel) break
+                        try {
+                            out.write(chunk, 0, chunk.size)
+                            if (queue.isEmpty()) out.flush()
+                        } catch (_: Throwable) {
+                            abortProducer()
+                            break
+                        }
+                    }
+                    runCatching { out.flush() }
+                } finally {
+                    abortProducer()
+                    runCatching { producerFuture.cancel(true) }
+                }
+                return
+            }
+        } finally {
+            if (!respOwnedByProducer) {
+                runCatching { resp.close() }
+            }
+        }
+
+        val hlsStart = initialHlsData
+        if (hlsStart != null) {
+            val myGen = activeLiveClientGen.incrementAndGet()
+            fun isStillActiveClient(): Boolean = running && activeLiveClientGen.get() == myGen
+            val liveOut = SynchronizedLiveOutputStream(out)
+            val keepaliveActive = AtomicBoolean(true)
+            val keepaliveFuture = executor.submit {
+                while (isStillActiveClient() && keepaliveActive.get() && !liveOut.clientFailed) {
+                    try {
+                        Thread.sleep(500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    if (!isStillActiveClient() || !keepaliveActive.get()) break
+                    if (!liveOut.writeKeepaliveIfIdle(1_500L)) break
+                }
+            }
+            try {
                 streamHlsAsMpegTs(
-                    initialText = initialPlaylist,
-                    initialUrl = finalUrl,
-                    out = out,
+                    initialText = hlsStart.second,
+                    initialUrl = hlsStart.first,
+                    out = liveOut,
                     dlnaFeatures = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
                     normalizer = BestCineMpegTsTools.MpegTsNormalizer(),
                     alreadySentHeaders = false,
+                    clientGen = myGen,
                 )
-                return
-            }
-
-            val safeMime = normalizeVideoMime(rawMime, defaultContentType)
-            val contentLength = body.contentLength()
-            val contentRange = r.header("Content-Range")
-            val parsedRange = parseContentRangeBounds(contentRange)
-            if (parsedRange != null) {
-                startOffset = parsedRange.first
-                endOffset = parsedRange.second
-                expectedLength = (endOffset - startOffset + 1L).coerceAtLeast(0L)
-            } else {
-                val reqBounds = parseRequestRangeBounds(rangeHeader)
-                startOffset = reqBounds?.first ?: 0L
-                endOffset = reqBounds?.second ?: if (contentLength > 0L) startOffset + contentLength - 1L else -1L
-                expectedLength = contentLength
-            }
-
-            val statusMsg = if (statusCode == 206) "Partial Content" else "OK"
-            lastDiagnostic = "GET -> HTTP $statusCode ($safeMime)"
-
-            val headerBlock = buildString {
-                append("HTTP/1.1 $statusCode $statusMsg\r\n")
-                append("Content-Type: $safeMime\r\n")
-                if (contentLength >= 0L) append("Content-Length: $contentLength\r\n")
-                if (!contentRange.isNullOrBlank()) append("Content-Range: $contentRange\r\n")
-                append("Accept-Ranges: bytes\r\n")
-                append("Access-Control-Allow-Origin: *\r\n")
-                append("transferMode.dlna.org: Streaming\r\n")
-                append("contentFeatures.dlna.org: $dlnaFeatures\r\n")
-                append("Connection: close\r\n\r\n")
-            }
-            try {
-                out.write(headerBlock.toByteArray(StandardCharsets.ISO_8859_1))
-                out.flush()
-            } catch (_: Throwable) {
-                clientDisconnected = true
-                return
-            }
-
-            val buffer = ByteArray(32 * 1024)
-            while (running) {
-                val read = try {
-                    input.read(buffer)
-                } catch (_: Throwable) {
-                    upstreamReadError = true
-                    -1
-                }
-                if (read <= 0) break
-                try {
-                    out.write(buffer, 0, read)
-                    bytesSent += read
-                    if (read < buffer.size) out.flush()
-                } catch (_: Throwable) {
-                    clientDisconnected = true
-                    break
-                }
-            }
-            runCatching { out.flush() }
-        }
-
-        // Reconexão transparente por Range: se a CDN/proxy encerrar a conexão após ~20-25 min
-        // ou durante pausa/oscilação antes do fim real do arquivo (ou em erro de leitura chunked),
-        // retoma no byte exato no mesmo socket da TV!
-        var resumeRetries = 0
-        while (
-            running &&
-            !clientDisconnected &&
-            resumeRetries < 30 &&
-            (
-                (expectedLength > 0L && bytesSent < expectedLength) ||
-                    (expectedLength <= 0L && upstreamReadError && bytesSent > 0L)
-                )
-        ) {
-            val nextOffset = startOffset + bytesSent
-            val resumeRange = if (endOffset >= nextOffset) {
-                "bytes=$nextOffset-$endOffset"
-            } else {
-                "bytes=$nextOffset-"
-            }
-            val targetUrl = if (resumeRetries % 2 == 0) resumeUrl else defaultUrl
-            lastDiagnostic = "VOD retomando em byte $nextOffset/$expectedLength (tentativa ${resumeRetries + 1})"
-
-            var resumed = openUpstreamWithRetry(targetUrl, rangeHeader = resumeRange, maxAttempts = 2)
-            if (resumed != null && resumed.code != 206 && !(resumed.code == 200 && nextOffset == 0L)) {
-                runCatching { resumed.close() }
-                resumed = null
-            }
-            if (resumed == null && targetUrl != defaultUrl) {
-                resumed = openUpstreamWithRetry(defaultUrl, rangeHeader = resumeRange, maxAttempts = 2)
-            }
-
-            if (resumed == null) {
-                resumeRetries += 1
-                if (!safeSleep(700L * minOf(resumeRetries, 5))) return
-                continue
-            }
-
-            var chunkBytes = 0L
-            upstreamReadError = false
-            resumed.use { r ->
-                val body = r.body
-                val validResume = (r.code == 206) || (r.code == 200 && nextOffset == 0L)
-                if (!validResume || body == null) {
-                    resumeRetries += 1
-                    return@use
-                }
-                resumeUrl = r.request.url.toString()
-                val input = BufferedInputStream(body.byteStream(), 64 * 1024)
-                val buffer = ByteArray(32 * 1024)
-                while (running && (expectedLength <= 0L || bytesSent < expectedLength)) {
-                    val toRead = if (expectedLength > 0L) {
-                        minOf(buffer.size.toLong(), expectedLength - bytesSent).toInt()
-                    } else {
-                        buffer.size
-                    }
-                    val read = try {
-                        input.read(buffer, 0, toRead)
-                    } catch (_: Throwable) {
-                        upstreamReadError = true
-                        -1
-                    }
-                    if (read <= 0) break
-                    try {
-                        out.write(buffer, 0, read)
-                        bytesSent += read
-                        chunkBytes += read
-                        if (read < toRead) out.flush()
-                    } catch (_: Throwable) {
-                        clientDisconnected = true
-                        break
-                    }
-                }
-                runCatching { out.flush() }
-            }
-
-            if (clientDisconnected) return
-            if (chunkBytes >= 64 * 1024L) {
-                resumeRetries = 0
-            } else {
-                resumeRetries += 1
-                if (!safeSleep(650L * minOf(resumeRetries, 5))) return
+            } finally {
+                keepaliveActive.set(false)
+                runCatching { keepaliveFuture.cancel(true) }
+                evictIdleUpstreamConnections()
             }
         }
     }
@@ -1409,15 +1549,21 @@ private class AndroidDlnaHttpProxy(
         rangeHeader: String?,
         maxAttempts: Int,
         forceCloseConnection: Boolean = false,
+        onCallCreated: ((Call) -> Unit)? = null,
     ): Response? {
         var attempt = 0
         while (running && attempt < maxAttempts) {
             attempt += 1
-            if (attempt > 1 && isLiveStream) {
+            if (attempt > 1) {
                 evictIdleUpstreamConnections()
             }
             val resp = runCatching {
-                openUpstream(url, rangeHeader, forceCloseConnection = forceCloseConnection)
+                openUpstream(
+                    url = url,
+                    rangeHeader = rangeHeader,
+                    forceCloseConnection = forceCloseConnection,
+                    onCallCreated = onCallCreated,
+                )
             }.getOrElse { ex ->
                 lastDiagnostic = "Origem erro (tentativa $attempt): ${ex.message}"
                 null
@@ -1440,6 +1586,7 @@ private class AndroidDlnaHttpProxy(
         url: String,
         rangeHeader: String?,
         forceCloseConnection: Boolean = false,
+        onCallCreated: ((Call) -> Unit)? = null,
     ): Response {
         val builder = Request.Builder().url(url).get()
         defaultHeaders.forEach { (k, v) ->
@@ -1456,7 +1603,9 @@ private class AndroidDlnaHttpProxy(
         if (defaultHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
         }
-        return httpClient.newCall(builder.build()).execute()
+        val call = httpClient.newCall(builder.build())
+        onCallCreated?.invoke(call)
+        return call.execute()
     }
 
     private fun fetchTextWithRetry(url: String, attempts: Int): String? {

@@ -68,6 +68,13 @@ internal actual object BestCinePlatformStorage {
         val cleaned = keys.map(String::trim).filter { it.isNotEmpty() }.distinct()
         store.putString("tv_recent_channel_keys_p$profileId", cleaned.joinToString("\n"))
     }
+
+    actual fun loadTvPreferredSourceMapJson(): String? =
+        store.getString("tv_preferred_source_map_json")
+
+    actual fun saveTvPreferredSourceMapJson(payload: String) {
+        store.putString("tv_preferred_source_map_json", payload)
+    }
 }
 
 internal actual object BestCinePlatformAuth {

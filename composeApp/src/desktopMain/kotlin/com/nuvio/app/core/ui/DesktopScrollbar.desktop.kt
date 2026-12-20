@@ -66,13 +66,13 @@ private fun nuvioDesktopScrollbarStyle(backgroundColor: Color?): ScrollbarStyle 
     }
     return ScrollbarStyle(
         minimalHeight = 48.dp,
-        thickness = 6.dp,
+        thickness = 4.dp,
         shape = RoundedCornerShape(100),
         hoverDurationMillis = 180,
-        unhoverColor = adaptiveThumbColor?.copy(alpha = 0.72f)
-            ?: colorScheme.onSurfaceVariant.copy(alpha = 0.34f),
-        hoverColor = adaptiveThumbColor?.copy(alpha = 0.94f)
-            ?: colorScheme.primary.copy(alpha = 0.78f),
+        unhoverColor = adaptiveThumbColor?.copy(alpha = 0.24f)
+            ?: colorScheme.onSurfaceVariant.copy(alpha = 0.22f),
+        hoverColor = adaptiveThumbColor?.copy(alpha = 0.58f)
+            ?: colorScheme.primary.copy(alpha = 0.62f),
     )
 }
 

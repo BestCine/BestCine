@@ -8,26 +8,38 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -230,5 +242,226 @@ private fun FilterChip(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun DesktopProviderDropdownRow(
+    groups: List<AddonStreamGroup>,
+    selectedFilter: String?,
+    onFilterSelected: (String?) -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    quickFiltersActive: Boolean = false,
+    onOpenQuickFilters: (() -> Unit)? = null,
+    isRefreshing: Boolean = groups.any { it.isLoading },
+    modifier: Modifier = Modifier,
+) {
+    val addonGroups = groups.filter { it.streams.isNotEmpty() || it.isLoading }
+    LaunchedEffect(addonGroups, selectedFilter) {
+        if (selectedFilter != null && addonGroups.none { it.addonId == selectedFilter }) {
+            onFilterSelected(null)
+        }
+    }
+    if (addonGroups.isEmpty() && onRefresh == null && onOpenQuickFilters == null) return
+
+    val allLabel = stringResource(Res.string.collections_tab_all)
+    val selectedLabel = selectedFilter?.let { id ->
+        addonGroups.firstOrNull { it.addonId == id }?.addonName
+    } ?: allLabel
+    var expanded by remember { mutableStateOf(false) }
+    val pillInteraction = remember { MutableInteractionSource() }
+    val isPillHovered by pillInteraction.collectIsHoveredAsState()
+    val rotation = rememberRefreshRotation(isLoading = isRefreshing)
+    val pillShape = RoundedCornerShape(999.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(pillShape)
+                    .background(
+                        Color.White.copy(alpha = if (expanded || isPillHovered) 0.13f else 0.08f),
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = if (expanded) 0.22f else 0.10f),
+                        shape = pillShape,
+                    )
+                    .clickable(
+                        interactionSource = pillInteraction,
+                        indication = null,
+                        onClick = { expanded = !expanded },
+                    )
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = selectedLabel,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color.White.copy(alpha = 0.94f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                shape = RoundedCornerShape(14.dp),
+                containerColor = Color(0xFF0E1922),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.10f),
+                ),
+                modifier = Modifier.widthIn(min = 240.dp, max = 340.dp),
+            ) {
+                DesktopProviderMenuEntry(
+                    label = allLabel,
+                    isSelected = selectedFilter == null,
+                    onClick = {
+                        expanded = false
+                        onFilterSelected(null)
+                    },
+                )
+                addonGroups.forEach { group ->
+                    DesktopProviderMenuEntry(
+                        label = group.addonName,
+                        isSelected = selectedFilter == group.addonId,
+                        onClick = {
+                            expanded = false
+                            onFilterSelected(group.addonId)
+                        },
+                    )
+                }
+            }
+        }
+
+        if (onOpenQuickFilters != null) {
+            DesktopPanelIconButton(
+                icon = Icons.Rounded.Tune,
+                contentDescription = "Filtros",
+                isActive = quickFiltersActive,
+                onClick = onOpenQuickFilters,
+            )
+        }
+
+        if (onRefresh != null) {
+            DesktopPanelIconButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = stringResource(Res.string.streams_refresh),
+                isActive = false,
+                iconModifier = Modifier.graphicsLayer { rotationZ = rotation.value },
+                onClick = onRefresh,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopProviderMenuEntry(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.84f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isSelected) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun DesktopPanelIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    iconModifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val containerColor = when {
+        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+        hovered -> Color.White.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    val tint = if (isActive) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        Color.White.copy(alpha = 0.86f)
+    }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .border(
+                width = 1.dp,
+                color = if (isActive) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                } else {
+                    Color.White.copy(alpha = 0.10f)
+                },
+                shape = CircleShape,
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(18.dp).then(iconModifier),
+        )
     }
 }

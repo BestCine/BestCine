@@ -33,6 +33,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 object CollectionRepository {
+    internal const val MAX_COLLECTIONS_SYNC_BYTES = 1_048_576 // 1 MB UTF-8 (sincronizado com o servidor)
     private val log = Logger.withTag("CollectionRepository")
     private val json = Json {
         ignoreUnknownKeys = true
@@ -154,6 +155,14 @@ object CollectionRepository {
             return ValidationResult(
                 valid = false,
                 error = runBlocking { getString(Res.string.collections_import_error_empty_json) },
+            )
+        }
+        val utf8Bytes = jsonString.encodeToByteArray().size
+        if (utf8Bytes > MAX_COLLECTIONS_SYNC_BYTES) {
+            val sizeMb = ((utf8Bytes / 1_048_576.0) * 100).toInt() / 100.0
+            return ValidationResult(
+                valid = false,
+                error = "O arquivo de coleções ($sizeMb MB) excede o limite de 1 MB suportado pela sincronização na nuvem. Remova algumas coleções ou pastas e tente novamente.",
             )
         }
         return try {

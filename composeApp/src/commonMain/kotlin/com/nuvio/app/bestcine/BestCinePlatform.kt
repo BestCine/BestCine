@@ -8,6 +8,8 @@ internal expect object BestCinePlatformStorage {
     fun saveTvFavoriteChannelIds(profileId: Int = 1, ids: Set<String>)
     fun loadTvRecentChannelKeys(profileId: Int): List<String>
     fun saveTvRecentChannelKeys(profileId: Int, keys: List<String>)
+    fun loadTvPreferredSourceMapJson(): String?
+    fun saveTvPreferredSourceMapJson(payload: String)
 }
 
 internal expect object BestCinePlatformAuth {

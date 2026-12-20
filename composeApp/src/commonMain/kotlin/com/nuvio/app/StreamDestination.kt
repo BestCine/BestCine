@@ -36,6 +36,7 @@ import com.nuvio.app.features.servers.ServerPlayback
 import com.nuvio.app.features.servers.serverPlaybackMessage
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamLaunch
 import com.nuvio.app.features.streams.StreamLaunchStore
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
 import com.nuvio.app.features.streams.StreamsRepository
@@ -89,12 +90,70 @@ internal fun StreamDestination(
         }
         return
     }
+    StreamLaunchContent(
+        launchKey = route.launchId.toString(),
+        launch = launch,
+        navController = navController,
+        p2pEnabled = p2pEnabled,
+        openExternalPlayback = openExternalPlayback,
+        openExternalStreamUrl = openExternalStreamUrl,
+        onBack = onBack,
+        onLandscapeLoadingChanged = onLandscapeLoadingChanged,
+        embeddedPanelMode = false,
+        embeddedHeader = null,
+    )
+}
+
+@Composable
+internal fun EmbeddedDesktopStreamsPanel(
+    launch: StreamLaunch,
+    navController: NuvioNavigator,
+    p2pEnabled: Boolean,
+    openExternalPlayback: suspend (PlayerLaunch) -> Boolean,
+    openExternalStreamUrl: (String) -> Boolean,
+    onBack: () -> Unit,
+    embeddedHeader: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val inlineLaunch = remember(launch) { launch.copy(manualSelection = true) }
+    val launchKey = remember(inlineLaunch) {
+        "inline:${inlineLaunch.type}:${inlineLaunch.videoId}:${inlineLaunch.seasonNumber}:${inlineLaunch.episodeNumber}"
+    }
+    StreamLaunchContent(
+        launchKey = launchKey,
+        launch = inlineLaunch,
+        navController = navController,
+        p2pEnabled = p2pEnabled,
+        openExternalPlayback = openExternalPlayback,
+        openExternalStreamUrl = openExternalStreamUrl,
+        onBack = onBack,
+        onLandscapeLoadingChanged = {},
+        embeddedPanelMode = true,
+        embeddedHeader = embeddedHeader,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun StreamLaunchContent(
+    launchKey: String,
+    launch: StreamLaunch,
+    navController: NuvioNavigator,
+    p2pEnabled: Boolean,
+    openExternalPlayback: suspend (PlayerLaunch) -> Boolean,
+    openExternalStreamUrl: (String) -> Boolean,
+    onBack: () -> Unit,
+    onLandscapeLoadingChanged: (Boolean) -> Unit,
+    embeddedPanelMode: Boolean,
+    embeddedHeader: (@Composable () -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     val pauseDescription = launch.pauseDescription
     val streamRouteScope = rememberCoroutineScope()
-    var autoPlayNavigationStarted by remember(route.launchId) { mutableStateOf(false) }
-    var resolvingDebridStream by rememberSaveable(route.launchId) { mutableStateOf(false) }
-    var resolvingYouTubeStream by rememberSaveable(route.launchId) { mutableStateOf(false) }
-    var preparingServerStream by remember(route.launchId) { mutableStateOf(false) }
+    var autoPlayNavigationStarted by remember(launchKey) { mutableStateOf(false) }
+    var resolvingDebridStream by rememberSaveable(launchKey) { mutableStateOf(false) }
+    var resolvingYouTubeStream by rememberSaveable(launchKey) { mutableStateOf(false) }
+    var preparingServerStream by remember(launchKey) { mutableStateOf(false) }
     var pendingP2pStreamOpen by remember { mutableStateOf<PendingP2pStreamOpen?>(null) }
     val shouldResolveEpisodeVideoId =
         launch.parentMetaId != null &&
@@ -432,26 +491,30 @@ internal fun StreamDestination(
         episode = launch.episodeNumber,
         manualSelection = launch.manualSelection,
     )
-    var partyAutoPlayHandled by rememberSaveable(route.launchId, party?.id, contentKey) { mutableStateOf(false) }
+    var partyAutoPlayHandled by rememberSaveable(launchKey, party?.id, contentKey) { mutableStateOf(false) }
     val partyAutoFollowWaiting = isPartyGuestAutoFollow &&
         !partyAutoPlayHandled &&
         !reuseNavigated &&
         (streamsUiState.requestToken != expectedStreamsRequestToken || streamsUiState.isAnyLoading)
-    val showLoadingScreen = autoPlayNavigationStarted ||
-        resolvingDebridStream ||
-        resolvingYouTubeStream ||
-        preparingServerStream ||
-        partyAutoFollowWaiting ||
-        streamsUiState.shouldShowAutoPlayLoading(
+    val showLoadingScreen = !embeddedPanelMode && (
+        autoPlayNavigationStarted ||
+            resolvingDebridStream ||
+            resolvingYouTubeStream ||
+            preparingServerStream ||
+            partyAutoFollowWaiting ||
+            streamsUiState.shouldShowAutoPlayLoading(
+                expectedRequestToken = expectedStreamsRequestToken,
+                settings = playerSettings,
+                manualSelection = launch.manualSelection,
+            )
+        )
+    val useLandscapeLoading = !embeddedPanelMode && (
+        autoPlayNavigationStarted || partyAutoFollowWaiting || streamsUiState.shouldUseLandscapeAutoPlayLoading(
             expectedRequestToken = expectedStreamsRequestToken,
             settings = playerSettings,
             manualSelection = launch.manualSelection,
         )
-    val useLandscapeLoading = autoPlayNavigationStarted || partyAutoFollowWaiting || streamsUiState.shouldUseLandscapeAutoPlayLoading(
-        expectedRequestToken = expectedStreamsRequestToken,
-        settings = playerSettings,
-        manualSelection = launch.manualSelection,
-    )
+        )
     SideEffect { onLandscapeLoadingChanged(useLandscapeLoading) }
     var autoPlayHandled by rememberSaveable(launch.videoId, effectiveVideoId) { mutableStateOf(false) }
 
@@ -902,7 +965,7 @@ internal fun StreamDestination(
             ?.let { SharedStream(label = sharedLabel, stream = it.toStreamItem()) }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalStreamHighlight provides streamHighlight,
             LocalSharedStream provides sharedStream,
@@ -945,8 +1008,20 @@ internal fun StreamDestination(
                     )
                 },
                 onBack = onBack,
+                embeddedPanelMode = embeddedPanelMode,
+                embeddedHeader = embeddedHeader,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+        if (embeddedPanelMode && (resolvingDebridStream || resolvingYouTubeStream || preparingServerStream)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.52f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                NuvioLoadingIndicator()
+            }
         }
         pendingP2pStreamOpen?.let { pending ->
             P2pConsentDialog(

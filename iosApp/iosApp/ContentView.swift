@@ -204,11 +204,21 @@ final class RootComposeViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         configureBackGestures(isVisible: true)
+        if let tabBarController {
+            onTabBarControllerAvailable?(tabBarController)
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         configureBackGestures(isVisible: true)
+        if let tabBarController {
+            onTabBarControllerAvailable?(tabBarController)
+        }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
         if let tabBarController {
             onTabBarControllerAvailable?(tabBarController)
         }
@@ -658,6 +668,7 @@ final class AppNavigationCoordinator: ObservableObject {
         didSet {
             if oldValue != selectedTab {
                 NativeTabBridgeKt.nativeActiveTabChanged(tabName: selectedTab.rawValue)
+                syncMoreNavigationBar(deferRetry: true)
             }
         }
     }
@@ -668,6 +679,8 @@ final class AppNavigationCoordinator: ObservableObject {
     @Published private(set) var localizedSwitchProfileTitle = ""
     @Published private(set) var localizedAddProfileTitle = ""
     @Published var isProfileSwitcherPresented = false
+    private weak var tabBarController: UITabBarController?
+    private var usesNativeTabBar = false
 
     let homeCoordinator = TabNavigationCoordinator()
     let tvCoordinator = TabNavigationCoordinator()
@@ -751,6 +764,48 @@ final class AppNavigationCoordinator: ObservableObject {
 
     func setMainContentVisible(_ visible: Bool) {
         isMainContentVisible = visible
+        syncMoreNavigationBar(deferRetry: true)
+    }
+
+    func attachTabBarController(_ tabBarController: UITabBarController, usesNativeTabBar: Bool) {
+        let isNewAttachment = self.tabBarController !== tabBarController || self.usesNativeTabBar != usesNativeTabBar
+        self.tabBarController = tabBarController
+        self.usesNativeTabBar = usesNativeTabBar
+        profileTabInteraction.attach(to: tabBarController)
+        syncMoreNavigationBar(usesNativeTabBar: usesNativeTabBar, deferRetry: isNewAttachment)
+    }
+
+    /// Mantém a barra externa `< Mais` do `UITabBarController.moreNavigationController` oculta
+    /// quando a barra inferior é desenhada pelo Compose (iOS < 26 / iPad) ou quando o usuário
+    /// navega para qualquer tela interna/Player a partir da 5ª/6ª aba (Biblioteca/Perfil).
+    func syncMoreNavigationBar(usesNativeTabBar: Bool? = nil, deferRetry: Bool = false) {
+        if let usesNativeTabBar {
+            self.usesNativeTabBar = usesNativeTabBar
+        }
+        applyMoreNavigationBarVisibility()
+        if deferRetry {
+            DispatchQueue.main.async { [weak self] in
+                self?.applyMoreNavigationBarVisibility()
+            }
+        }
+    }
+
+    private func applyMoreNavigationBarVisibility() {
+        guard let tabBarController else { return }
+        let moreNav = tabBarController.moreNavigationController
+        let isOnOverflowTab = (selectedTab == .library || selectedTab == .settings)
+        let hasPushedDetail = !coordinator(for: selectedTab).path.isEmpty
+        let shouldHide = !usesNativeTabBar || !isMainContentVisible || (isOnOverflowTab && hasPushedDetail)
+
+        if moreNav.isNavigationBarHidden != shouldHide {
+            moreNav.setNavigationBarHidden(shouldHide, animated: false)
+        }
+        if moreNav.navigationBar.isHidden != shouldHide {
+            moreNav.navigationBar.isHidden = shouldHide
+        }
+        if !usesNativeTabBar {
+            moreNav.interactivePopGestureRecognizer?.isEnabled = false
+        }
     }
 
     func openProfileManagement() {
@@ -777,6 +832,7 @@ final class AppNavigationCoordinator: ObservableObject {
         let target = coordinator(for: targetTab)
         selectedTab = targetTab
         target.push(route, launchSingleTop: launchSingleTop)
+        syncMoreNavigationBar(deferRetry: true)
     }
 
     func replace(_ route: AppRoute, in target: TabNavigationCoordinator) {
@@ -788,6 +844,7 @@ final class AppNavigationCoordinator: ObservableObject {
             selectedTab = targetTab
         }
         target.replace(route)
+        syncMoreNavigationBar(deferRetry: true)
     }
 }
 
@@ -838,7 +895,7 @@ struct NativeNavComposeView: UIViewControllerRepresentable {
             controller,
             verticalBar: verticalBar,
             onTabBarControllerAvailable: { tabBarController in
-                appCoordinator.profileTabInteraction.attach(to: tabBarController)
+                appCoordinator.attachTabBarController(tabBarController, usesNativeTabBar: usesNativeTabBar)
             }
         )
     }
@@ -879,6 +936,7 @@ struct AppGateComposeView: UIViewControllerRepresentable {
 @available(iOS 16.0, *)
 struct DetailComposeView: UIViewControllerRepresentable {
     let route: AppRoute
+    let usesNativeTabBar: Bool
     let coordinator: TabNavigationCoordinator
     let appCoordinator: AppNavigationCoordinator
 
@@ -911,7 +969,10 @@ struct DetailComposeView: UIViewControllerRepresentable {
             controller,
             disablesInteractiveContentPopGesture: route is PlayerRoute,
             verticalBar: verticalBar,
-            hinge: route is PlayerRoute ? hinge : nil
+            hinge: route is PlayerRoute ? hinge : nil,
+            onTabBarControllerAvailable: { tabBarController in
+                appCoordinator.attachTabBarController(tabBarController, usesNativeTabBar: usesNativeTabBar)
+            }
         )
     }
 
@@ -947,6 +1008,7 @@ struct TabContentView: View {
                 if appCoordinator.selectedTab == tab {
                     DetailDestinationView(
                         wrapper: wrapper,
+                        usesNativeTabBar: usesNativeTabBar,
                         coordinator: coordinator,
                         appCoordinator: appCoordinator
                     )
@@ -959,6 +1021,18 @@ struct TabContentView: View {
                     Color.clear
                 }
             }
+        }
+        .onAppear {
+            appCoordinator.syncMoreNavigationBar(usesNativeTabBar: usesNativeTabBar, deferRetry: true)
+        }
+        .onChange(of: coordinator.path.count) { _ in
+            appCoordinator.syncMoreNavigationBar(usesNativeTabBar: usesNativeTabBar, deferRetry: true)
+        }
+        .onChange(of: appCoordinator.selectedTab) { _ in
+            appCoordinator.syncMoreNavigationBar(usesNativeTabBar: usesNativeTabBar, deferRetry: true)
+        }
+        .onChange(of: appCoordinator.isMainContentVisible) { _ in
+            appCoordinator.syncMoreNavigationBar(usesNativeTabBar: usesNativeTabBar, deferRetry: true)
         }
         // Tab-bar visibility is a preference emitted by the active navigation
         // stack. Applying it here keeps the authentication/profile gate truly
@@ -997,6 +1071,7 @@ private struct NativeToolbarReadabilityFade: View {
 @available(iOS 16.0, *)
 private struct DetailDestinationView: View {
     let wrapper: RouteWrapper
+    let usesNativeTabBar: Bool
     @ObservedObject var coordinator: TabNavigationCoordinator
     @ObservedObject var appCoordinator: AppNavigationCoordinator
 
@@ -1021,6 +1096,7 @@ private struct DetailDestinationView: View {
             if respectsNativeNavigationSafeArea {
                 DetailComposeView(
                     route: wrapper.route,
+                    usesNativeTabBar: usesNativeTabBar,
                     coordinator: coordinator,
                     appCoordinator: appCoordinator
                 )
@@ -1028,6 +1104,7 @@ private struct DetailDestinationView: View {
             } else {
                 DetailComposeView(
                     route: wrapper.route,
+                    usesNativeTabBar: usesNativeTabBar,
                     coordinator: coordinator,
                     appCoordinator: appCoordinator
                 )

@@ -876,7 +876,9 @@ internal fun BestCineTvScreen(
                         },
                         onSelectChannel = ::selectChannel,
                         onToggleFavoriteChannel = BestCineTvRepository::toggleFavoriteChannel,
-                        onSelectSourceIndex = BestCineTvRepository::selectActiveStreamIndex,
+                        onSelectSourceIndex = { idx ->
+                            BestCineTvRepository.selectActiveStreamIndex(idx)
+                        },
                         onPreviousChannel = { zapRelative(-1) },
                         onNextChannel = { zapRelative(+1) },
                         onEnterFullscreen = ::enterFullscreen,
@@ -1182,7 +1184,26 @@ private fun BestCineTvSplitPlayerLayout(
     var controlsActivityTick by remember { mutableStateOf(0) }
     val isInPip = rememberIsInPictureInPicture()
     val castState by BestCineCastController.state.collectAsStateWithLifecycle()
+    val isCastingNow = castState.isCasting || castState.isConnecting
     var showCastDialog by remember { mutableStateOf(false) }
+
+    val castLiveStreamAt: (Int) -> Unit = { targetIndex ->
+        val targetStream = activeStreams.getOrNull(targetIndex)
+        val targetUrl = targetStream?.url?.trim().orEmpty()
+        if (targetStream != null && targetUrl.isNotBlank() && BestCineCastController.hasActiveDevice) {
+            val targetHeaders = sanitizePlaybackHeaders(targetStream.behaviorHints.proxyHeaders?.request.orEmpty())
+            val liveMedia = BestCineCastMedia(
+                title = activeChannel.name,
+                url = targetUrl,
+                headers = targetHeaders,
+                contentType = targetStream.streamType?.takeIf { it.isNotBlank() } ?: "application/vnd.apple.mpegurl",
+                isLive = true,
+            )
+            BestCineTvRepository.rememberPreferredSourceForChannel(activeChannel, targetIndex)
+            controller?.pause()
+            BestCineCastController.switchMediaOnActiveDevice(liveMedia)
+        }
+    }
 
     val partyScope = rememberCoroutineScope()
     val partyState by PartyRepository.state.collectAsStateWithLifecycle()
@@ -1351,7 +1372,11 @@ private fun BestCineTvSplitPlayerLayout(
         eofReconnectAttempts = 0
         failoverStatusMessage = null
         playerError = null
+        BestCineTvRepository.rememberPreferredSourceForChannel(activeChannel, idx)
         onSelectSourceIndex(idx)
+        if (BestCineCastController.hasActiveDevice) {
+            castLiveStreamAt(idx)
+        }
     }
 
     val retryActiveChannelPlayback: () -> Unit = {
@@ -1371,7 +1396,7 @@ private fun BestCineTvSplitPlayerLayout(
         activeStreams.size,
         openingChannelId,
     ) {
-        if (playerError == null || activeStreams.size <= 1 || openingChannelId != null) {
+        if (playerError == null || activeStreams.size <= 1 || openingChannelId != null || isCastingNow) {
             return@LaunchedEffect
         }
         delay(500L)
@@ -1795,12 +1820,26 @@ private fun BestCineTvSplitPlayerLayout(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val isCastingNow = castState.isCasting || castState.isConnecting
                         if (isCastingNow) {
+                            val currentSourceLabel = remember(currentStream, activeStreamIndex) {
+                                formatBestCineTvSourceLabel(currentStream, activeStreamIndex)
+                            }
+                            val isSelectedDifferentFromCast = sourceUrl.isNotBlank() &&
+                                !castState.activeMedia?.url.equals(sourceUrl, ignoreCase = false)
                             BestCineCastPlayerLockOverlay(
                                 castState = castState,
                                 fallbackTitle = activeChannel.name,
                                 compact = !isFullscreen,
+                                pendingSwitchLabel = if (isSelectedDifferentFromCast) {
+                                    "${activeChannel.name} · $currentSourceLabel"
+                                } else {
+                                    null
+                                },
+                                onConfirmSwitch = if (isSelectedDifferentFromCast) {
+                                    { castLiveStreamAt(activeStreamIndex) }
+                                } else {
+                                    null
+                                },
                                 onOpenControls = { showCastDialog = true },
                                 onBack = if (isFullscreen) onExitFullscreen else null,
                             )
@@ -2685,6 +2724,16 @@ private fun BestCineTvSplitPlayerLayout(
                                 }
 
                                 if (activeStreams.size > 1) {
+                                    if (isCastingNow) {
+                                        val targetTvName = castState.activeDevice?.friendlyName ?: "Smart TV"
+                                        Text(
+                                            text = "Toque em uma fonte abaixo para enviar direto para $targetTvName",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF93C5FD).copy(alpha = 0.88f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     BestCineTvSourcesStrip(
                                         streams = activeStreams,
                                         activeIndex = activeStreamIndex,
@@ -2853,7 +2902,10 @@ private fun BestCineTvSplitPlayerLayout(
                 isLive = true,
             )
         },
-        onPauseLocalPlayback = { controller?.pause() },
+        onPauseLocalPlayback = {
+            BestCineTvRepository.rememberPreferredSourceForChannel(activeChannel, activeStreamIndex)
+            controller?.pause()
+        },
         onDismiss = { showCastDialog = false },
     )
 }

@@ -103,6 +103,13 @@ internal actual object BestCinePlatformStorage {
         val cleaned = keys.map(String::trim).filter { it.isNotEmpty() }.distinct()
         defaults.setObject(cleaned.joinToString("\n"), forKey = "bestcine_tv_recent_channel_keys_p$profileId")
     }
+
+    actual fun loadTvPreferredSourceMapJson(): String? =
+        defaults.stringForKey("bestcine_tv_preferred_source_map_json")
+
+    actual fun saveTvPreferredSourceMapJson(payload: String) {
+        defaults.setObject(payload, forKey = "bestcine_tv_preferred_source_map_json")
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

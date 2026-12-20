@@ -2216,54 +2216,67 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMsProvider: 
             )
         }
     }
+    val buildCurrentVodCastMedia: () -> BestCineCastMedia? = {
+        castUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val savedProgress = WatchProgressRepository.progressForVideo(
+                videoId = activeVideoId ?: parentMetaId,
+                parentMetaId = parentMetaId,
+                seasonNumber = activeSeasonNumber,
+                episodeNumber = activeEpisodeNumber,
+            )
+            val resolvedDurationMs = playbackSnapshot.durationMs.takeIf { it > 0L }
+                ?: savedProgress?.durationMs?.takeIf { it > 0L }
+                ?: 0L
+            val resolvedStartPositionMs = BestCineCastResumeHelper.resolveInitialCastPositionMs(
+                displayedPositionMs = displayedPositionMsProvider(),
+                activeInitialPositionMs = activeInitialPositionMs,
+                savedEntryPositionMs = savedProgress?.lastPositionMs ?: 0L,
+                savedEntryDurationMs = savedProgress?.durationMs ?: 0L,
+                savedEntryCompleted = savedProgress?.isEffectivelyCompleted == true,
+                knownDurationMs = resolvedDurationMs,
+            )
+            val resolvedStartFraction = if (resolvedStartPositionMs > 0L) {
+                null
+            } else {
+                activeInitialProgressFraction
+                    ?: savedProgress
+                        ?.takeIf { !it.isEffectivelyCompleted }
+                        ?.normalizedProgressPercent
+                        ?.takeIf { it > 0f }
+                        ?.div(100f)
+            }
+            BestCineCastMedia(
+                title = castTitle.ifBlank { "BestCine" },
+                url = url,
+                headers = activeSourceHeaders,
+                contentType = activeStreamType?.takeIf { it.isNotBlank() } ?: "video/mp4",
+                isLive = false,
+                startPositionMs = resolvedStartPositionMs,
+                startProgressFraction = resolvedStartFraction,
+                durationMs = resolvedDurationMs,
+                isP2pSource = activeTorrentInfoHash != null,
+                playbackSession = playbackSession,
+                seriesContext = castSeriesContext,
+            )
+        }
+    }
+
+    // Troca contínua via DLNA: se uma TV já estiver conectada (assistindo TV ao vivo,
+    // outro filme, outro episódio ou outra fonte), envia automaticamente o conteúdo atual para a TV!
+    LaunchedEffect(castUrl, activeSeasonNumber, activeEpisodeNumber, activeStreamTitle) {
+        val url = castUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (!BestCineCastController.hasActiveDevice) return@LaunchedEffect
+        val activeUrl = BestCineCastController.state.value.activeMedia?.url
+        if (activeUrl == url) return@LaunchedEffect
+        val targetMedia = buildCurrentVodCastMedia() ?: return@LaunchedEffect
+        shouldPlay = false
+        playerController?.pause()
+        BestCineCastController.switchMediaOnActiveDevice(targetMedia)
+    }
+
     BestCineCastDialog(
         visible = showCastDialog,
-        media = if (showCastDialog) {
-            castUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                val savedProgress = WatchProgressRepository.progressForVideo(
-                    videoId = activeVideoId ?: parentMetaId,
-                    parentMetaId = parentMetaId,
-                    seasonNumber = activeSeasonNumber,
-                    episodeNumber = activeEpisodeNumber,
-                )
-                val resolvedDurationMs = playbackSnapshot.durationMs.takeIf { it > 0L }
-                    ?: savedProgress?.durationMs?.takeIf { it > 0L }
-                    ?: 0L
-                val resolvedStartPositionMs = BestCineCastResumeHelper.resolveInitialCastPositionMs(
-                    displayedPositionMs = displayedPositionMsProvider(),
-                    activeInitialPositionMs = activeInitialPositionMs,
-                    savedEntryPositionMs = savedProgress?.lastPositionMs ?: 0L,
-                    savedEntryDurationMs = savedProgress?.durationMs ?: 0L,
-                    savedEntryCompleted = savedProgress?.isEffectivelyCompleted == true,
-                    knownDurationMs = resolvedDurationMs,
-                )
-                val resolvedStartFraction = if (resolvedStartPositionMs > 0L) {
-                    null
-                } else {
-                    activeInitialProgressFraction
-                        ?: savedProgress
-                            ?.takeIf { !it.isEffectivelyCompleted }
-                            ?.normalizedProgressPercent
-                            ?.takeIf { it > 0f }
-                            ?.div(100f)
-                }
-                BestCineCastMedia(
-                    title = castTitle.ifBlank { "BestCine" },
-                    url = url,
-                    headers = activeSourceHeaders,
-                    contentType = activeStreamType?.takeIf { it.isNotBlank() } ?: "video/mp4",
-                    isLive = false,
-                    startPositionMs = resolvedStartPositionMs,
-                    startProgressFraction = resolvedStartFraction,
-                    durationMs = resolvedDurationMs,
-                    isP2pSource = activeTorrentInfoHash != null,
-                    playbackSession = playbackSession,
-                    seriesContext = castSeriesContext,
-                )
-            }
-        } else {
-            null
-        },
+        media = if (showCastDialog) buildCurrentVodCastMedia() else null,
         onPauseLocalPlayback = {
             shouldPlay = false
             playerController?.pause()

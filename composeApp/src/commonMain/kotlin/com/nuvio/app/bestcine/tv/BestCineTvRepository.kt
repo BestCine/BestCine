@@ -54,6 +54,51 @@ object BestCineTvRepository {
     private var pushRecentsJob: Job? = null
     private var matchesLoadJob: Job? = null
     private var catalogLoadJob: Job? = null
+    private var preferredSourceLoaded: Boolean = false
+    private val preferredSourceByChannelKey: LinkedHashMap<String, Int> = LinkedHashMap()
+
+    private const val MAX_PREFERRED_SOURCES = 200
+
+    private fun ensurePreferredSourcesLoaded() {
+        if (preferredSourceLoaded) return
+        preferredSourceLoaded = true
+        val raw = runCatching { BestCinePlatformStorage.loadTvPreferredSourceMapJson() }.getOrNull().orEmpty()
+        if (raw.isBlank()) return
+        runCatching {
+            val decoded = json.decodeFromString<Map<String, Int>>(raw)
+            preferredSourceByChannelKey.clear()
+            decoded.forEach { (k, v) ->
+                if (k.isNotBlank() && v >= 0) {
+                    preferredSourceByChannelKey[k] = v
+                }
+            }
+        }
+    }
+
+    fun preferredSourceIndexFor(channel: BestCineTvChannel, streamsSize: Int): Int {
+        if (streamsSize <= 1) return 0
+        ensurePreferredSourcesLoaded()
+        val key = stableFavoriteKey(channel)
+        val saved = preferredSourceByChannelKey[key] ?: return 0
+        return if (saved in 0 until streamsSize) saved else 0
+    }
+
+    fun rememberPreferredSourceForChannel(channel: BestCineTvChannel, index: Int) {
+        if (index < 0) return
+        ensurePreferredSourcesLoaded()
+        val key = stableFavoriteKey(channel)
+        if (preferredSourceByChannelKey[key] == index) return
+        preferredSourceByChannelKey.remove(key)
+        preferredSourceByChannelKey[key] = index
+        while (preferredSourceByChannelKey.size > MAX_PREFERRED_SOURCES) {
+            val oldestKey = preferredSourceByChannelKey.entries.firstOrNull()?.key ?: break
+            preferredSourceByChannelKey.remove(oldestKey)
+        }
+        val snapshot = preferredSourceByChannelKey.toMap()
+        runCatching {
+            BestCinePlatformStorage.saveTvPreferredSourceMapJson(json.encodeToString(snapshot))
+        }
+    }
 
     @Serializable
     private data class TvFavoritesGetResponseDto(
@@ -978,7 +1023,11 @@ object BestCineTvRepository {
         _uiState.update { it.copy(searchQuery = query) }
     }
 
-    fun selectActiveStreamIndex(index: Int) {
+    fun selectActiveStreamIndex(index: Int, rememberForChannel: Boolean = false) {
+        val activeChannel = _uiState.value.activeChannel
+        if (rememberForChannel && activeChannel != null && index in _uiState.value.activeStreams.indices) {
+            rememberPreferredSourceForChannel(activeChannel, index)
+        }
         _uiState.update { state ->
             if (index !in state.activeStreams.indices) state
             else state.copy(activeStreamIndex = index)
@@ -1233,7 +1282,7 @@ object BestCineTvRepository {
                     categories = updateCategoryCount(state.categories, BESTCINE_TV_RECENTS_CATEGORY, recentIds.size),
                     activeChannel = channel,
                     activeStreams = cached,
-                    activeStreamIndex = 0,
+                    activeStreamIndex = preferredSourceIndexFor(channel, cached.size),
                     bannerMessage = null,
                     isBannerError = false,
                 )
@@ -1325,7 +1374,7 @@ object BestCineTvRepository {
                         categories = updateCategoryCount(state.categories, BESTCINE_TV_RECENTS_CATEGORY, recentIds.size),
                         activeChannel = channel,
                         activeStreams = playable,
-                        activeStreamIndex = 0,
+                        activeStreamIndex = preferredSourceIndexFor(channel, playable.size),
                         bannerMessage = null,
                         isBannerError = false,
                     )

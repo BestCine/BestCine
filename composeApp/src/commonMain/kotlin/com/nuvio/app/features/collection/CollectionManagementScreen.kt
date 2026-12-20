@@ -180,10 +180,17 @@ fun CollectionManagementScreen(
             onConfirm = {
                 val result = CollectionRepository.validateJson(importText)
                 if (result.valid) {
-                    CollectionRepository.importFromJson(importText)
-                    showImportDialog = false
-                    importText = ""
-                    importError = null
+                    val importResult = CollectionRepository.importFromJson(importText)
+                    if (importResult.isSuccess) {
+                        CollectionSyncService.triggerPush(immediate = true)
+                        showImportDialog = false
+                        importText = ""
+                        importError = null
+                    } else {
+                        importError = importResult.exceptionOrNull()?.message
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "Não foi possível importar o arquivo de coleções."
+                    }
                 } else {
                     importError = result.error
                 }

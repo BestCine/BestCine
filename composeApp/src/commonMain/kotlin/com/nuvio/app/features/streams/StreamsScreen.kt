@@ -155,6 +155,8 @@ fun StreamsScreen(
         resumeProgressFraction: Float?,
     ) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit,
+    embeddedPanelMode: Boolean = false,
+    embeddedHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
@@ -390,11 +392,84 @@ fun StreamsScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .then(
+                if (embeddedPanelMode) {
+                    Modifier
+                } else {
+                    Modifier.background(MaterialTheme.colorScheme.background)
+                },
+            ),
     ) {
         val isTabletLayout = maxWidth >= 768.dp
 
-        if (isTabletLayout) {
+        if (embeddedPanelMode) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+            ) {
+                embeddedHeader?.invoke()
+
+                if ((effectiveResumePositionMs != null && effectiveResumePositionMs > 0L) ||
+                    (effectiveResumeProgressFraction != null && effectiveResumeProgressFraction > 0f)
+                ) {
+                    ResumeBanner(
+                        positionMs = effectiveResumePositionMs,
+                        progressFraction = effectiveResumeProgressFraction,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+
+                DesktopProviderDropdownRow(
+                    groups = effectiveUiState.groups,
+                    selectedFilter = effectiveUiState.selectedFilter,
+                    onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
+                    onRefresh = reloadStreams,
+                    quickFiltersActive = quickFiltersActive,
+                    onOpenQuickFilters = if (!isLiveContent) {
+                        {
+                            editingTitleFilterScope = hasTitleQuickFilter
+                            showQuickFiltersDialog = true
+                        }
+                    } else null,
+                )
+
+                StreamQuickFiltersNoticeBanner(
+                    hiddenCount = hiddenByQuickFiltersCount,
+                    onClear = { StreamQuickFilterStore.clearEffective(titleFilterKey) },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+
+                ActiveScrapersStatusBlock(
+                    groups = effectiveUiState.groups,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+
+                StreamList(
+                    uiState = effectiveUiState,
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                    appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
+                    onStreamSelected = { stream, positionMs, progressFraction ->
+                        onStreamSelected(stream, positionMs, progressFraction)
+                    },
+                    onStreamLongPress = { stream ->
+                        streamActionsTarget = StreamActionsTarget(stream = stream)
+                    },
+                    onStreamSecondaryClick = { stream, position ->
+                        streamActionsTarget = StreamActionsTarget(stream = stream, anchorInRoot = position)
+                    },
+                    resumePositionMs = effectiveResumePositionMs,
+                    resumeProgressFraction = effectiveResumeProgressFraction,
+                    hiddenByQuickFiltersCount = hiddenByQuickFiltersCount,
+                    onClearQuickFilters = { StreamQuickFilterStore.clearEffective(titleFilterKey) },
+                    onStreamDownload = if (AppFeaturePolicy.downloadsEnabled) triggerStreamDownload else null,
+                    downloadItemForStream = downloadItemForStream,
+                    resolvingDownloadStreamKey = resolvingDownloadStreamKey,
+                    compactDesktopStyle = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else if (isTabletLayout) {
             TabletStreamsLayout(
                 isEpisode = isEpisode,
                 title = title,
@@ -475,31 +550,32 @@ fun StreamsScreen(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(LocalVerticalBarPadding.current)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                .padding(
-                    start = if (isDesktop) desktopPageHorizontalPaddingForWidth(maxWidth.value) else 12.dp,
-                    top = if (isDesktop) 32.dp else 8.dp,
-                ),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            NuvioBackButton(
-                onClick = onBack,
-                modifier = if (isDesktop) Modifier else Modifier.size(40.dp),
-                containerColor = if (isDesktop) {
-                    Color.Black.copy(alpha = 0.34f)
-                } else {
-                    MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
-                },
-                showContainerOnDesktop = true,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-                buttonSize = if (isDesktop) 48.dp else 40.dp,
-                iconSize = if (isDesktop) 24.dp else 20.dp,
-            )
-
+        if (!embeddedPanelMode) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(LocalVerticalBarPadding.current)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .padding(
+                        start = if (isDesktop) desktopPageHorizontalPaddingForWidth(maxWidth.value) else 12.dp,
+                        top = if (isDesktop) 32.dp else 8.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NuvioBackButton(
+                    onClick = onBack,
+                    modifier = if (isDesktop) Modifier else Modifier.size(40.dp),
+                    containerColor = if (isDesktop) {
+                        Color.Black.copy(alpha = 0.34f)
+                    } else {
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
+                    },
+                    showContainerOnDesktop = true,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    buttonSize = if (isDesktop) 48.dp else 40.dp,
+                    iconSize = if (isDesktop) 24.dp else 20.dp,
+                )
+            }
         }
 
 
@@ -607,6 +683,7 @@ private fun MobileStreamsLayout(
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
+    compactDesktopStyle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val cinematic = backgroundMode == StreamBackgroundMode.Cinematic && heroArtwork != null
@@ -921,6 +998,7 @@ internal fun StreamList(
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
+    compactDesktopStyle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val filteredGroups = uiState.filteredGroups
@@ -957,8 +1035,8 @@ internal fun StreamList(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                horizontal = 12.dp,
-                vertical = 12.dp,
+                horizontal = if (compactDesktopStyle) 6.dp else 12.dp,
+                vertical = if (compactDesktopStyle) 6.dp else 12.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
@@ -969,6 +1047,7 @@ internal fun StreamList(
                             addonName = shared.label,
                             isLoading = false,
                             fetchingText = fetchingText,
+                            compactDesktopStyle = compactDesktopStyle,
                         )
                         StreamCard(
                             stream = shared.stream,
@@ -979,8 +1058,9 @@ internal fun StreamList(
                             badgePlacement = streamBadgeSettings.badgePlacement,
                             onClick = { onStreamSelected(shared.stream, resumePositionMs, resumeProgressFraction) },
                             outlined = true,
+                            compactDesktopStyle = compactDesktopStyle,
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(if (compactDesktopStyle) 6.dp else 10.dp))
                     }
                 }
             }
@@ -1027,6 +1107,7 @@ internal fun StreamList(
                             onStreamDownload = onStreamDownload,
                             downloadItemForStream = downloadItemForStream,
                             resolvingDownloadStreamKey = resolvingDownloadStreamKey,
+                            compactDesktopStyle = compactDesktopStyle,
                         )
                     }
                     if (anyLoading) {
@@ -1114,6 +1195,7 @@ private fun LazyListScope.streamSection(
     onStreamDownload: ((StreamItem) -> Unit)? = null,
     downloadItemForStream: (StreamItem) -> DownloadItem? = { null },
     resolvingDownloadStreamKey: String? = null,
+    compactDesktopStyle: Boolean = false,
 ) {
     val group = section.group
     if (group.streams.isEmpty() && !group.isLoading) return
@@ -1127,6 +1209,7 @@ private fun LazyListScope.streamSection(
                 addonName = group.addonName,
                 isLoading = group.isLoading,
                 fetchingText = fetchingText,
+                compactDesktopStyle = compactDesktopStyle,
             )
         }
     }
@@ -1182,6 +1265,7 @@ private fun LazyListScope.streamSection(
                         onStreamSecondaryClick(stream, position)
                     }
                 },
+                compactDesktopStyle = compactDesktopStyle,
                 trailingAction = if (canQuickDownload && onStreamDownload != null) {
                     {
                         StreamQuickDownloadButton(
@@ -1194,7 +1278,15 @@ private fun LazyListScope.streamSection(
                     null
                 },
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            if (compactDesktopStyle) {
+                androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    thickness = 1.dp,
+                    color = Color.White.copy(alpha = 0.06f),
+                )
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+            }
         }
     }
 }
@@ -1327,22 +1419,31 @@ private fun StreamSectionHeader(
     addonName: String,
     isLoading: Boolean,
     fetchingText: String,
+    compactDesktopStyle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(
+                horizontal = if (compactDesktopStyle) 10.dp else 12.dp,
+                vertical = if (compactDesktopStyle) 6.dp else 8.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = addonName,
+            text = if (compactDesktopStyle) addonName.uppercase() else addonName,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = if (compactDesktopStyle) 11.sp else 14.sp,
+                fontWeight = if (compactDesktopStyle) FontWeight.SemiBold else FontWeight.Bold,
+                letterSpacing = if (compactDesktopStyle) 1.sp else 0.sp,
             ),
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f),
+            color = if (compactDesktopStyle) {
+                Color.White.copy(alpha = 0.52f)
+            } else {
+                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f)
+            },
         )
         AnimatedVisibility(visible = isLoading, enter = fadeIn(), exit = fadeOut()) {
             Text(

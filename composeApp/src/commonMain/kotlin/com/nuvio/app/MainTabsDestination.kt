@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.bestcine.BestCineAccountRepository
 import com.nuvio.app.bestcine.BestCineBranding
 import com.nuvio.app.bestcine.tv.BestCineTvRepository
+import com.nuvio.app.bestcine.cast.BestCineDesktopTopBarCastPill
 import com.nuvio.app.core.ui.BestCineDesktopTopBarHeight
 import com.nuvio.app.core.ui.FullscreenActionButton
 import com.nuvio.app.core.ui.isFullscreenActionSupported
@@ -415,6 +416,9 @@ internal fun MainTabsDestination(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                BestCineDesktopTopBarCastPill(
+                                    compact = screenWidth < 1120.dp,
+                                )
                                 if (isFullscreenActionSupported) {
                                     FullscreenActionButton(
                                         buttonSize = 36.dp,

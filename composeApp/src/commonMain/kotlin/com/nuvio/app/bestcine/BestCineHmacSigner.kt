@@ -107,7 +107,9 @@ internal object BestCineHmacSigner {
     ): Map<String, String> {
         val bcIdx = url.indexOf("/bc_")
         if (bcIdx < 0) return emptyMap()
-        if (!url.contains("/bestcine-tv/") && !url.contains("/bestcine-vod/")) return emptyMap()
+        val isSignedRoute = url.contains("/bestcine-tv/") || url.contains("/bestcine-vod/")
+        val isAddonCatalogRoute = url.contains("/manifest.json") || url.contains("/catalog/")
+        if (!isSignedRoute && !isAddonCatalogRoute) return emptyMap()
 
         val tokEnd = url.indexOf('/', bcIdx + 1)
         if (tokEnd <= bcIdx + 1) return emptyMap()

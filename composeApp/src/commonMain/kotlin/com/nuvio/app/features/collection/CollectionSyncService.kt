@@ -5,6 +5,7 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.sync.putSyncOriginClientId
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.profiles.ProfileRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
@@ -93,28 +94,33 @@ object CollectionSyncService {
         }
     }
 
-    fun triggerPush() {
+    fun triggerPush(immediate: Boolean = false) {
         pushJob?.cancel()
         pushJob = scope.launch {
             val profileId = ProfileRepository.activeProfileId
-            delay(500)
+            if (!immediate) delay(500)
             if (ProfileRepository.activeProfileId != profileId) return@launch
             if (isSyncingFromRemote) return@launch
             val authState = AuthRepository.state.value
             if (authState !is AuthState.Authenticated || authState.isAnonymous) return@launch
-            pushToRemote(profileId)
+            pushToRemote(profileId, notifyOnFailure = immediate)
         }
     }
 
     internal suspend fun pushToServer(profileId: Int) {
-        pushToRemote(profileId)
+        pushToRemote(profileId, notifyOnFailure = false)
     }
 
-    private suspend fun pushToRemote(profileId: Int) {
+    private suspend fun pushToRemote(profileId: Int, notifyOnFailure: Boolean = false) {
         runCatching {
             if (ProfileRepository.activeProfileId != profileId) return@runCatching
             val collectionsJson = CollectionRepository.exportToJson()
             if (ProfileRepository.activeProfileId != profileId) return@runCatching
+            if (collectionsJson.encodeToByteArray().size > CollectionRepository.MAX_COLLECTIONS_SYNC_BYTES) {
+                log.w { "pushToRemote — skipped: collections JSON exceeds 1 MB limit" }
+                NuvioToastController.show("Coleções excedem o limite de 1 MB da nuvem e não foram sincronizadas.")
+                return@runCatching
+            }
             val jsonElement = runCatching {
                 json.parseToJsonElement(collectionsJson)
             }.getOrDefault(JsonArray(emptyList()))
@@ -128,6 +134,13 @@ object CollectionSyncService {
             log.d { "pushToRemote — success" }
         }.onFailure { e ->
             log.e(e) { "pushToRemote — FAILED" }
+            val msg = e.message.orEmpty()
+            val isTooLarge = msg.contains("413") || msg.contains("limite", ignoreCase = true) || msg.contains("excedem", ignoreCase = true)
+            if (isTooLarge) {
+                NuvioToastController.show("Coleções excedem o limite de 1 MB da nuvem e não foram salvas no servidor.")
+            } else if (notifyOnFailure) {
+                NuvioToastController.show("Falha ao sincronizar coleções com a nuvem. Verifique sua conexão.")
+            }
         }
     }
 

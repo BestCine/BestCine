@@ -925,12 +925,15 @@ fun BestCineCastDialog(
                                             )
                                         }
 
+                                        val isDifferentMediaOnCurrent = isCurrent &&
+                                            media != null &&
+                                            media.url != castState.activeMedia?.url
                                         // Botão pill destacado em vez de texto plano
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(
-                                                    if (isCurrent) {
+                                                    if (isCurrent && !isDifferentMediaOnCurrent) {
                                                         Color(0xFF22C55E).copy(alpha = 0.20f)
                                                     } else {
                                                         BestCineBranding.PrimaryBlue
@@ -938,7 +941,7 @@ fun BestCineCastDialog(
                                                 )
                                                 .border(
                                                     1.dp,
-                                                    if (isCurrent) {
+                                                    if (isCurrent && !isDifferentMediaOnCurrent) {
                                                         Color(0xFF22C55E).copy(alpha = 0.45f)
                                                     } else {
                                                         BestCineBranding.PrimaryBlueBright.copy(alpha = 0.55f)
@@ -949,9 +952,13 @@ fun BestCineCastDialog(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = if (isCurrent) "Conectada" else "Transmitir",
+                                                text = when {
+                                                    isDifferentMediaOnCurrent -> "Trocar"
+                                                    isCurrent -> "Conectada"
+                                                    else -> "Transmitir"
+                                                },
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = if (isCurrent) Color(0xFF86EFAC) else Color.White,
+                                                color = if (isCurrent && !isDifferentMediaOnCurrent) Color(0xFF86EFAC) else Color.White,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
