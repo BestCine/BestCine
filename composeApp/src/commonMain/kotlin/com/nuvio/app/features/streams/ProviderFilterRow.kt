@@ -267,12 +267,12 @@ internal fun DesktopProviderDropdownRow(
     val allLabel = stringResource(Res.string.collections_tab_all)
     val selectedLabel = selectedFilter?.let { id ->
         addonGroups.firstOrNull { it.addonId == id }?.addonName
-    } ?: allLabel
+    } ?: if (addonGroups.size == 1) addonGroups.first().addonName else allLabel
     var expanded by remember { mutableStateOf(false) }
     val pillInteraction = remember { MutableInteractionSource() }
     val isPillHovered by pillInteraction.collectIsHoveredAsState()
     val rotation = rememberRefreshRotation(isLoading = isRefreshing)
-    val pillShape = RoundedCornerShape(999.dp)
+    val pillShape = RoundedCornerShape(14.dp)
 
     Row(
         modifier = modifier
@@ -285,15 +285,10 @@ internal fun DesktopProviderDropdownRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .height(42.dp)
                     .clip(pillShape)
                     .background(
-                        Color.White.copy(alpha = if (expanded || isPillHovered) 0.13f else 0.08f),
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = if (expanded) 0.22f else 0.10f),
-                        shape = pillShape,
+                        Color.White.copy(alpha = if (expanded || isPillHovered) 0.14f else 0.09f),
                     )
                     .clickable(
                         interactionSource = pillInteraction,
@@ -427,29 +422,20 @@ private fun DesktopPanelIconButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val containerColor = when {
-        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
         hovered -> Color.White.copy(alpha = 0.14f)
         else -> Color.White.copy(alpha = 0.08f)
     }
     val tint = if (isActive) {
         MaterialTheme.colorScheme.onPrimary
     } else {
-        Color.White.copy(alpha = 0.86f)
+        Color.White.copy(alpha = 0.82f)
     }
     Box(
         modifier = Modifier
             .size(38.dp)
             .clip(CircleShape)
             .background(containerColor)
-            .border(
-                width = 1.dp,
-                color = if (isActive) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                } else {
-                    Color.White.copy(alpha = 0.10f)
-                },
-                shape = CircleShape,
-            )
             .clickable(
                 interactionSource = interaction,
                 indication = null,

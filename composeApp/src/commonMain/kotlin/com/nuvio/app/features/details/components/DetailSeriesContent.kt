@@ -2,11 +2,14 @@ package com.nuvio.app.features.details.components
 
 import com.nuvio.app.core.ui.rememberAnimatedArtworkAnimation
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1960,6 +1964,7 @@ internal fun DesktopSeriesSidePanelEpisodes(
     blurUnwatchedEpisodes: Boolean,
     onEpisodeClick: (MetaVideo) -> Unit,
     onEpisodeLongPress: (MetaVideo) -> Unit,
+    mobileCardStyle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val rawEpisodes = groupedEpisodes[currentSeason].orEmpty()
@@ -2022,7 +2027,11 @@ internal fun DesktopSeriesSidePanelEpisodes(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(
+                    horizontal = if (mobileCardStyle) 14.dp else 8.dp,
+                    vertical = if (mobileCardStyle) 10.dp else 6.dp,
+                ),
+                verticalArrangement = if (mobileCardStyle) Arrangement.spacedBy(10.dp) else Arrangement.Top,
             ) {
                 itemsIndexed(
                     items = filteredEpisodes,
@@ -2043,23 +2052,33 @@ internal fun DesktopSeriesSidePanelEpisodes(
                             episode = episode,
                         )
                     val rating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating
-                    DesktopSidePanelEpisodeRow(
-                        episode = episode,
-                        fallbackImage = meta.background ?: meta.poster,
-                        progress = progress,
-                        isWatched = isWatched,
-                        rating = rating,
-                        showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
-                        blurThumbnail = blurUnwatchedEpisodes && !isWatched,
-                        onClick = { onEpisodeClick(episode) },
-                        onSecondaryClick = { onEpisodeLongPress(episode) },
-                    )
-                    if (index < filteredEpisodes.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            thickness = 1.dp,
-                            color = Color.White.copy(alpha = 0.05f),
+                    if (mobileCardStyle) {
+                        MobileEpisodeCardRow(
+                            episode = episode,
+                            fallbackImage = meta.background ?: meta.poster,
+                            progress = progress,
+                            isWatched = isWatched,
+                            rating = rating,
+                            showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
+                            blurThumbnail = blurUnwatchedEpisodes && !isWatched,
+                            onClick = { onEpisodeClick(episode) },
+                            onSecondaryClick = { onEpisodeLongPress(episode) },
                         )
+                    } else {
+                        DesktopSidePanelEpisodeRow(
+                            episode = episode,
+                            fallbackImage = meta.background ?: meta.poster,
+                            progress = progress,
+                            isWatched = isWatched,
+                            rating = rating,
+                            showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
+                            blurThumbnail = blurUnwatchedEpisodes && !isWatched,
+                            onClick = { onEpisodeClick(episode) },
+                            onSecondaryClick = { onEpisodeLongPress(episode) },
+                        )
+                        if (index < filteredEpisodes.lastIndex) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
                     }
                 }
             }
@@ -2218,6 +2237,7 @@ private fun DesktopSidePanelEpisodeRow(
 @Composable
 internal fun DesktopEpisodeStreamsPanelHeader(
     episode: MetaVideo,
+    resumePositionMs: Long? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2282,6 +2302,11 @@ internal fun DesktopEpisodeStreamsPanelHeader(
                 }
             }
         }
+        ResumePositionPill(
+            resumePositionMs = resumePositionMs,
+            horizontalPadding = 12.dp,
+            bottomPadding = 6.dp,
+        )
         EpisodeSynopsisBlock(
             overview = episode.overview,
             horizontalPadding = 12.dp,
@@ -2291,6 +2316,52 @@ internal fun DesktopEpisodeStreamsPanelHeader(
             modifier = Modifier.padding(horizontal = 12.dp),
             thickness = 1.dp,
             color = Color.White.copy(alpha = 0.07f),
+        )
+    }
+}
+
+private fun formatResumePositionLabel(positionMs: Long): String {
+    val totalSec = (positionMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val minutes = (totalSec % 3600L) / 60L
+    val seconds = totalSec % 60L
+    fun two(v: Long) = if (v < 10L) "0$v" else "$v"
+    return if (hours > 0L) "$hours:${two(minutes)}:${two(seconds)}" else "${two(minutes)}:${two(seconds)}"
+}
+
+@Composable
+private fun ResumePositionPill(
+    resumePositionMs: Long?,
+    horizontalPadding: Dp,
+    bottomPadding: Dp,
+) {
+    val pos = resumePositionMs?.takeIf { it >= 5_000L } ?: return
+    val formatted = remember(pos) { formatResumePositionLabel(pos) }
+    Row(
+        modifier = Modifier
+            .padding(horizontal = horizontalPadding)
+            .padding(bottom = bottomPadding)
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.34f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = "Retomar de $formatted",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = Color.White.copy(alpha = 0.94f),
+            maxLines = 1,
         )
     }
 }
@@ -2345,9 +2416,212 @@ private fun EpisodeSynopsisBlock(
     }
 }
 
-private val MobileUnifiedPanelBg = Color(0xFF0A1219).copy(alpha = 0.90f)
-private val MobileUnifiedPanelBorder = Color.White.copy(alpha = 0.08f)
+private val MobileEpisodeCardBg = Color.White.copy(alpha = 0.048f)
+private val MobileEpisodeCardBorder = Color.White.copy(alpha = 0.085f)
+private val MobileEpisodeCardShape = RoundedCornerShape(14.dp)
+private val MobileEpisodeThumbShape = RoundedCornerShape(10.dp)
+private val MobileEpisodeBadgeShape = RoundedCornerShape(6.dp)
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MobileEpisodeCardRow(
+    episode: MetaVideo,
+    fallbackImage: String?,
+    progress: WatchProgressEntry?,
+    isWatched: Boolean,
+    rating: Double?,
+    showRating: Boolean,
+    blurThumbnail: Boolean,
+    onClick: () -> Unit,
+    onSecondaryClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val thumbUrl = episode.thumbnail?.takeIf { it.isNotBlank() } ?: fallbackImage
+    val epBadge = episode.episode?.let { "E$it" } ?: episode.episodeBadge()
+    val rawTitle = episode.title?.trim()?.takeIf { it.isNotBlank() }
+    val displayTitle = rawTitle ?: epBadge
+    val releaseText = remember(episode.released) {
+        episode.released?.let { formatReleaseDateForDisplay(it) }?.takeIf { it.isNotBlank() }
+    }
+    val ratingText = remember(rating, showRating) {
+        if (showRating && rating != null && rating > 0.0) formatEpisodeRating(rating) else null
+    }
+    val progressFraction = progress?.takeUnless { it.isEffectivelyCompleted }?.progressFraction ?: 0f
+    val overviewText = episode.overview?.trim()?.takeIf { it.isNotBlank() }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MobileEpisodeCardShape)
+            .background(MobileEpisodeCardBg)
+            .border(1.dp, MobileEpisodeCardBorder, MobileEpisodeCardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onSecondaryClick,
+            )
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(128.dp)
+                .height(74.dp)
+                .clip(MobileEpisodeThumbShape)
+                .background(Color.White.copy(alpha = 0.07f)),
+        ) {
+            if (!thumbUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = thumbUrl,
+                    contentDescription = displayTitle,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (blurThumbnail) Modifier.blur(12.dp) else Modifier),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.55f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.72f),
+                            ),
+                        ),
+                    ),
+            )
+            if (epBadge.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 6.dp, bottom = if (progressFraction > 0.01f) 7.dp else 5.dp)
+                        .clip(MobileEpisodeBadgeShape)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = epBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.2.sp,
+                        ),
+                        color = Color.White.copy(alpha = 0.96f),
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (isWatched) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            if (progressFraction > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 1.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 18.sp,
+                ),
+                color = Color.White.copy(alpha = if (isWatched) 0.72f else 0.96f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (releaseText != null || ratingText != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (releaseText != null) {
+                        Text(
+                            text = releaseText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                            ),
+                            color = Color.White.copy(alpha = 0.52f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (releaseText != null && ratingText != null) {
+                        Text(
+                            text = "·",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = Color.White.copy(alpha = 0.35f),
+                        )
+                    }
+                    if (ratingText != null) {
+                        Text(
+                            text = "★ $ratingText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color(0xFFF5C518),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (overviewText != null) {
+                Text(
+                    text = overviewText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                    ),
+                    color = Color.White.copy(alpha = if (isWatched) 0.48f else 0.66f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MobileSeriesPanelHeader(
     meta: MetaDetails,
@@ -2360,35 +2634,248 @@ internal fun MobileSeriesPanelHeader(
     onSeasonLongPress: ((Int) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val topShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    val currentLabel = if (meta.type != "series" && currentSeason <= 0) {
+        stringResource(Res.string.details_videos)
+    } else {
+        currentSeason.label()
+    }
+    val seasonCount = groupedEpisodes[currentSeason]?.size ?: 0
+    var dropdownExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable(meta.id) { mutableStateOf(searchQuery.isNotBlank()) }
+    val showSearchField = searchExpanded || searchQuery.isNotBlank()
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(topShape)
-            .background(MobileUnifiedPanelBg)
-            .drawBehind {
-                val stroke = 1.dp.toPx()
-                drawLine(MobileUnifiedPanelBorder, Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
-            }
-            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
+            .padding(top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        DesktopSeriesSeasonAndSearchBar(
-            meta = meta,
-            seasons = seasons,
-            groupedEpisodes = groupedEpisodes,
-            currentSeason = currentSeason,
-            searchQuery = searchQuery,
-            onSearchQueryChange = onSearchQueryChange,
-            onSelectSeason = onSeasonSelect,
-            onSeasonLongPress = onSeasonLongPress,
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        HorizontalDivider(
-            thickness = 1.dp,
-            color = Color.White.copy(alpha = 0.06f),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(Res.string.settings_meta_episodes),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White.copy(alpha = 0.96f),
+                    maxLines = 1,
+                )
+                if (seasonCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "$seasonCount",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                    }
+                }
+            }
+
+            Box {
+                val pillShape = RoundedCornerShape(999.dp)
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(pillShape)
+                        .background(Color.White.copy(alpha = if (dropdownExpanded) 0.16f else 0.09f))
+                        .border(1.dp, Color.White.copy(alpha = if (dropdownExpanded) 0.26f else 0.14f), pillShape)
+                        .combinedClickable(
+                            enabled = seasons.size > 1,
+                            onClick = { dropdownExpanded = !dropdownExpanded },
+                            onLongClick = { onSeasonLongPress?.invoke(currentSeason) },
+                        )
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = currentLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color.White.copy(alpha = 0.94f),
+                        maxLines = 1,
+                    )
+                    if (seasons.size > 1) {
+                        Icon(
+                            imageVector = if (dropdownExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                if (seasons.size > 1) {
+                    DropdownMenu(
+                        expanded = dropdownExpanded,
+                        onDismissRequest = { dropdownExpanded = false },
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = Color(0xFF0E1922),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        modifier = Modifier.widthIn(min = 200.dp, max = 280.dp),
+                    ) {
+                        seasons.forEach { season ->
+                            val isSelected = season == currentSeason
+                            val count = groupedEpisodes[season]?.size ?: 0
+                            val label = if (meta.type != "series" && season <= 0) {
+                                stringResource(Res.string.details_videos)
+                            } else {
+                                season.label()
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "$label  ($count)",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 14.sp,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.84f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isSelected) {
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    dropdownExpanded = false
+                                    onSeasonSelect(season)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (showSearchField) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        } else {
+                            Color.White.copy(alpha = 0.09f)
+                        },
+                    )
+                    .border(
+                        1.dp,
+                        if (showSearchField) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            Color.White.copy(alpha = 0.14f)
+                        },
+                        CircleShape,
+                    )
+                    .clickable {
+                        if (showSearchField) {
+                            searchExpanded = false
+                            if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+                        } else {
+                            searchExpanded = true
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (showSearchField) Icons.Rounded.Close else Icons.Rounded.Search,
+                    contentDescription = if (showSearchField) "Fechar busca" else "Pesquisar episódios",
+                    tint = Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSearchField,
+            enter = expandVertically(tween(180)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+        ) {
+            val fieldShape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(fieldShape)
+                    .background(Color.White.copy(alpha = 0.07f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), fieldShape)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.56f),
+                    modifier = Modifier.size(16.dp),
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Pesquisar episódio por nome ou número...",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            color = Color.White.copy(alpha = 0.44f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.94f),
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Limpar busca",
+                        tint = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { onSearchQueryChange("") },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2421,43 +2908,19 @@ internal fun MobileSeriesPanelEpisodeRow(
             episode = episode,
         )
     val rating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating
-    val shape = if (isLast) RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp) else RectangleShape
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(MobileUnifiedPanelBg)
-            .drawBehind {
-                val stroke = 1.dp.toPx()
-                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
-                if (isLast) {
-                    drawLine(MobileUnifiedPanelBorder, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), stroke)
-                }
-            }
-            .padding(horizontal = 6.dp)
-            .padding(bottom = if (isLast) 8.dp else 0.dp),
-    ) {
-        DesktopSidePanelEpisodeRow(
-            episode = episode,
-            fallbackImage = meta.background ?: meta.poster,
-            progress = progress,
-            isWatched = isWatched,
-            rating = rating,
-            showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
-            blurThumbnail = blurUnwatchedEpisodes && !isWatched,
-            onClick = { onEpisodeClick(episode) },
-            onSecondaryClick = { onEpisodeLongPress(episode) },
-        )
-        if (!isLast) {
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 10.dp),
-                thickness = 1.dp,
-                color = Color.White.copy(alpha = 0.05f),
-            )
-        }
-    }
+    MobileEpisodeCardRow(
+        episode = episode,
+        fallbackImage = meta.background ?: meta.poster,
+        progress = progress,
+        isWatched = isWatched,
+        rating = rating,
+        showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
+        blurThumbnail = blurUnwatchedEpisodes && !isWatched,
+        onClick = { onEpisodeClick(episode) },
+        onSecondaryClick = { onEpisodeLongPress(episode) },
+        modifier = modifier.padding(bottom = if (isLast) 4.dp else 10.dp),
+    )
 }
 
 internal const val MobileCompactEpisodeLimit = 5
@@ -2482,48 +2945,34 @@ internal fun MobileSeriesPanelSeeAllFooter(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bottomShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
-    val pillShape = RoundedCornerShape(12.dp)
-    Box(
+    val pillShape = RoundedCornerShape(14.dp)
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(bottomShape)
-            .background(MobileUnifiedPanelBg)
-            .drawBehind {
-                val stroke = 1.dp.toPx()
-                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), stroke)
-            }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(top = 2.dp)
+            .clip(pillShape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f), pillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(pillShape)
-                .background(Color.White.copy(alpha = 0.07f))
-                .border(1.dp, Color.White.copy(alpha = 0.11f), pillShape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = "Ver todos os $totalEpisodes episódios",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = Color.White.copy(alpha = 0.94f),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        Text(
+            text = "Ver todos os $totalEpisodes episódios",
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = Color.White.copy(alpha = 0.96f),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
@@ -2532,19 +2981,13 @@ internal fun MobileSeriesPanelEmptySearch(
     searchQuery: String,
     modifier: Modifier = Modifier,
 ) {
-    val bottomShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(bottomShape)
-            .background(MobileUnifiedPanelBg)
-            .drawBehind {
-                val stroke = 1.dp.toPx()
-                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
-                drawLine(MobileUnifiedPanelBorder, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), stroke)
-            }
-            .padding(horizontal = 20.dp, vertical = 24.dp),
+            .clip(MobileEpisodeCardShape)
+            .background(MobileEpisodeCardBg)
+            .border(1.dp, MobileEpisodeCardBorder, MobileEpisodeCardShape)
+            .padding(horizontal = 20.dp, vertical = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -2598,119 +3041,41 @@ internal fun MobileUnifiedSeriesCard(
         }
     }
     val hasMoreEpisodes = filteredEpisodes.size > displayedEpisodes.size
-    val cardShape = RoundedCornerShape(20.dp)
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(MobileUnifiedPanelBg)
-            .border(1.dp, MobileUnifiedPanelBorder, cardShape)
-            .padding(top = 14.dp, bottom = 8.dp),
-    ) {
-        Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-            DesktopSeriesSeasonAndSearchBar(
-                meta = meta,
-                seasons = seasons,
-                groupedEpisodes = groupedEpisodes,
-                currentSeason = currentSeason,
-                searchQuery = searchQuery,
-                onSearchQueryChange = { searchQuery = it },
-                onSelectSeason = { selectedSeason = it },
-                onSeasonLongPress = onSeasonLongPress,
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            thickness = 1.dp,
-            color = Color.White.copy(alpha = 0.06f),
+    Column(modifier = modifier.fillMaxWidth()) {
+        MobileSeriesPanelHeader(
+            meta = meta,
+            groupedEpisodes = groupedEpisodes,
+            seasons = seasons,
+            currentSeason = currentSeason,
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            onSeasonSelect = { selectedSeason = it },
+            onSeasonLongPress = onSeasonLongPress,
         )
         if (displayedEpisodes.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (searchQuery.isNotBlank()) {
-                        "Nenhum episódio encontrado para \"${searchQuery.trim()}\"."
-                    } else {
-                        stringResource(Res.string.details_series_missing_numbers)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.62f),
-                    textAlign = TextAlign.Center,
+            MobileSeriesPanelEmptySearch(searchQuery = searchQuery)
+        } else {
+            displayedEpisodes.forEachIndexed { index, episode ->
+                val isLast = index == displayedEpisodes.lastIndex && !hasMoreEpisodes
+                MobileSeriesPanelEpisodeRow(
+                    meta = meta,
+                    episode = episode,
+                    isLast = isLast,
+                    progressByVideoId = progressByVideoId,
+                    watchedKeys = watchedKeys,
+                    episodeRatings = episodeRatings,
+                    episodeRatingsVisibility = episodeRatingsVisibility,
+                    blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                    onEpisodeClick = onEpisodeClick,
+                    onEpisodeLongPress = onEpisodeLongPress,
                 )
             }
-        } else {
-            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-                displayedEpisodes.forEachIndexed { index, episode ->
-                    val episodeVideoId = buildPlaybackVideoId(
-                        parentMetaId = meta.id,
-                        seasonNumber = episode.season,
-                        episodeNumber = episode.episode,
-                        fallbackVideoId = episode.id,
-                    )
-                    val progress = progressByVideoId[episodeVideoId]
-                    val isWatched = progress?.isEffectivelyCompleted == true ||
-                        WatchingState.isEpisodeWatched(
-                            watchedKeys = watchedKeys,
-                            metaType = meta.type,
-                            metaId = meta.id,
-                            episode = episode,
-                        )
-                    val rating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating
-                    DesktopSidePanelEpisodeRow(
-                        episode = episode,
-                        fallbackImage = meta.background ?: meta.poster,
-                        progress = progress,
-                        isWatched = isWatched,
-                        rating = rating,
-                        showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
-                        blurThumbnail = blurUnwatchedEpisodes && !isWatched,
-                        onClick = { onEpisodeClick(episode) },
-                        onSecondaryClick = { onEpisodeLongPress(episode) },
-                    )
-                    if (index < displayedEpisodes.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            thickness = 1.dp,
-                            color = Color.White.copy(alpha = 0.05f),
-                        )
-                    }
-                }
-                if (hasMoreEpisodes && onOpenAllEpisodes != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.07f))
-                            .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(12.dp))
-                            .clickable { onOpenAllEpisodes(currentSeason) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            text = "Ver todos os ${filteredEpisodes.size} episódios",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = Color.White.copy(alpha = 0.94f),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+            if (hasMoreEpisodes && onOpenAllEpisodes != null) {
+                MobileSeriesPanelSeeAllFooter(
+                    totalEpisodes = filteredEpisodes.size,
+                    onClick = { onOpenAllEpisodes(currentSeason) },
+                )
             }
         }
     }
@@ -2723,6 +3088,7 @@ internal fun MobileStreamsSheetHeader(
     episodeNumber: Int?,
     episodeTitle: String?,
     episodeOverview: String? = null,
+    resumePositionMs: Long? = null,
     onBackToEpisodes: (() -> Unit)? = null,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2813,6 +3179,11 @@ internal fun MobileStreamsSheetHeader(
                 )
             }
         }
+        ResumePositionPill(
+            resumePositionMs = resumePositionMs,
+            horizontalPadding = 16.dp,
+            bottomPadding = 8.dp,
+        )
         if (isEpisode) {
             EpisodeSynopsisBlock(
                 overview = episodeOverview,

@@ -292,12 +292,12 @@ fun NuvioPosterCard(
     nativeBadge: BestCinePosterBadgeSpec? = null,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    posterCardStyle: PosterCardStyleUiState = rememberPosterCardStyleUiState(),
 ) {
-    val posterCardStyle = rememberPosterCardStyleUiState()
     val tokens = MaterialTheme.nuvio
     val effectiveBasePosterWidthDp = basePosterWidthDp ?: posterCardStyle.widthDp
     val cardWidth = shape.cardWidth(basePosterWidthDp = effectiveBasePosterWidthDp)
-    val cardShape = RoundedCornerShape(posterCardStyle.cornerRadiusDp.dp)
+    val cardShape = remember(posterCardStyle.cornerRadiusDp) { RoundedCornerShape(posterCardStyle.cornerRadiusDp.dp) }
     val catalogLogoOverlaySize = catalogLogoOverlaySize(
         basePosterWidthDp = effectiveBasePosterWidthDp,
         shape = shape,

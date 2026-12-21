@@ -4,10 +4,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import com.nuvio.app.core.ui.NuvioShelfSectionIndexed
 import com.nuvio.app.core.ui.NuvioViewAllPillSize
+import com.nuvio.app.core.ui.PosterCardStyleUiState
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.home.HomeCatalogSection
@@ -26,6 +28,7 @@ fun HomeCatalogRowSection(
     onViewAllClick: (() -> Unit)? = null,
     onPosterClick: ((MetaPreview) -> Unit)? = null,
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
+    posterCardStyle: PosterCardStyleUiState = rememberPosterCardStyleUiState(),
 ) {
     if (sectionPadding != null) {
         HomeCatalogRowSectionContent(
@@ -38,6 +41,7 @@ fun HomeCatalogRowSection(
             onViewAllClick = onViewAllClick,
             onPosterClick = onPosterClick,
             onPosterLongClick = onPosterLongClick,
+            posterCardStyle = posterCardStyle,
         )
     } else {
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -51,6 +55,7 @@ fun HomeCatalogRowSection(
                 onViewAllClick = onViewAllClick,
                 onPosterClick = onPosterClick,
                 onPosterLongClick = onPosterLongClick,
+                posterCardStyle = posterCardStyle,
             )
         }
     }
@@ -67,32 +72,43 @@ private fun HomeCatalogRowSectionContent(
     onViewAllClick: (() -> Unit)?,
     onPosterClick: ((MetaPreview) -> Unit)?,
     onPosterLongClick: ((MetaPreview) -> Unit)?,
+    posterCardStyle: PosterCardStyleUiState,
 ) {
-    val posterCardStyle = rememberPosterCardStyleUiState()
+    val rowPadding = remember(sectionPadding) { PaddingValues(horizontal = sectionPadding) }
 
     NuvioShelfSectionIndexed(
         title = section.title,
         entries = entries,
         modifier = modifier,
         headerHorizontalPadding = sectionPadding,
-        rowContentPadding = PaddingValues(horizontal = sectionPadding),
+        rowContentPadding = rowPadding,
         onViewAllClick = onViewAllClick,
         onTitleClick = onViewAllClick?.takeIf { isDesktop },
         viewAllPillSize = NuvioViewAllPillSize.Compact,
         key = { item -> item.stableKey() },
     ) { index, item ->
-        HomePosterCard(
-            item = item,
-            useLandscapeBackdropMode = posterCardStyle.catalogLandscapeModeEnabled,
-            isWatched = WatchingState.isPosterWatched(
+        val itemClick = remember(item, onPosterClick) {
+            onPosterClick?.let { handler -> { handler(item) } }
+        }
+        val itemLongClick = remember(item, onPosterLongClick) {
+            onPosterLongClick?.let { handler -> { handler(item) } }
+        }
+        val isWatched = remember(item.id, item.type, watchedKeys, fullyWatchedSeriesKeys) {
+            WatchingState.isPosterWatched(
                 watchedKeys = watchedKeys,
                 item = item,
                 fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-            ),
+            )
+        }
+        HomePosterCard(
+            item = item,
+            useLandscapeBackdropMode = posterCardStyle.catalogLandscapeModeEnabled,
+            isWatched = isWatched,
             sectionTitle = section.title,
             rankPosition = index + 1,
-            onClick = onPosterClick?.let { { it(item) } },
-            onLongClick = onPosterLongClick?.let { { it(item) } },
+            onClick = itemClick,
+            onLongClick = itemLongClick,
+            posterCardStyle = posterCardStyle,
         )
     }
 }

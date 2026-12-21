@@ -2271,7 +2271,7 @@
     <string name="downloads_error_open_partial_file_failed">Falha ao abrir o arquivo parcial do download</string>
     <string name="downloads_error_partial_file_not_open">O arquivo parcial do download não está aberto</string>
     <string name="downloads_error_write_partial_file_failed">Falha ao gravar no arquivo parcial do download</string>
-    <string name="library_local_tab_title">Biblioteca Nuvio</string>
+    <string name="library_local_tab_title">Biblioteca BestCine</string>
     <string name="network_connection_issue">Problema de conexão</string>
     <string name="network_empty_response_body">Corpo da resposta vazio</string>
     <string name="network_please_check_connection">Verifique sua conexão e tente novamente.</string>

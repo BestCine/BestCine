@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -89,7 +90,8 @@ internal fun StreamCard(
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
     val partyLabel = if (isCurrent) null else LocalStreamHighlight.current(stream)
-    val cardShape = RoundedCornerShape(if (compactDesktopStyle) 12.dp else 12.dp)
+    val useMobileRoundedCard = compactDesktopStyle && !isDesktop
+    val cardShape = RoundedCornerShape(if (useMobileRoundedCard) 14.dp else 12.dp)
     val badgeImages = stream.badges.filter { it.imageURL.isNotBlank() }
     val hasBadges = badgeImages.isNotEmpty() || (showFileSizeBadges && stream.behaviorHints.videoSize != null)
     var cardPositionInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -97,6 +99,7 @@ internal fun StreamCard(
     val isHovered by rowInteraction.collectIsHoveredAsState()
     val rowBackground = when {
         isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        useMobileRoundedCard -> Color.White.copy(alpha = 0.048f)
         compactDesktopStyle && isHovered -> Color.White.copy(alpha = 0.08f)
         compactDesktopStyle -> Color.Transparent
         else -> Color.White.copy(alpha = 0.05f)
@@ -124,6 +127,12 @@ internal fun StreamCard(
                     Modifier.border(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.52f),
+                        shape = cardShape,
+                    )
+                } else if (useMobileRoundedCard) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.085f),
                         shape = cardShape,
                     )
                 } else {
@@ -155,8 +164,8 @@ internal fun StreamCard(
                 },
             )
             .padding(
-                horizontal = if (compactDesktopStyle) 10.dp else 14.dp,
-                vertical = if (compactDesktopStyle) 9.dp else 14.dp,
+                horizontal = if (compactDesktopStyle) 14.dp else 14.dp,
+                vertical = if (compactDesktopStyle) 11.dp else 14.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -247,20 +256,28 @@ internal fun StreamCard(
 
         if (trailingAction != null) {
             Spacer(modifier = Modifier.width(8.dp))
-            trailingAction()
+            Box(
+                modifier = if (compactDesktopStyle && isDesktop) {
+                    Modifier.graphicsLayer { alpha = if (isHovered) 1f else 0.42f }
+                } else {
+                    Modifier
+                },
+            ) {
+                trailingAction()
+            }
         }
 
         if (compactDesktopStyle) {
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(
                         if (isHovered || isCurrent) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
                         } else {
-                            Color.White.copy(alpha = 0.10f)
+                            Color.White.copy(alpha = 0.11f)
                         },
                     ),
                 contentAlignment = Alignment.Center,
@@ -271,7 +288,7 @@ internal fun StreamCard(
                     tint = if (isHovered || isCurrent) {
                         MaterialTheme.colorScheme.onPrimary
                     } else {
-                        Color.White.copy(alpha = 0.90f)
+                        Color.White.copy(alpha = 0.92f)
                     },
                     modifier = Modifier.size(18.dp),
                 )

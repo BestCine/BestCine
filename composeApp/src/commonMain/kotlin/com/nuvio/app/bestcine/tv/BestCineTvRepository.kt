@@ -232,36 +232,12 @@ object BestCineTvRepository {
             return CloudFavoriteReconcileResult(
                 mergedKeys = localKeys,
                 shouldPushToCloud = localCanonical.isNotEmpty(),
-                pushMode = "merge",
+                pushMode = "replace",
             )
         }
 
-        if (cleanRemote.isEmpty()) {
-            return if (!alreadySyncedForToken && localCanonical.isNotEmpty()) {
-                CloudFavoriteReconcileResult(
-                    mergedKeys = localKeys,
-                    shouldPushToCloud = true,
-                    pushMode = "merge",
-                )
-            } else {
-                CloudFavoriteReconcileResult(
-                    mergedKeys = emptySet(),
-                    shouldPushToCloud = false,
-                )
-            }
-        }
-
-        if (!alreadySyncedForToken && localCanonical.any { it !in cleanRemote }) {
-            val combined = linkedSetOf<String>()
-            combined.addAll(cleanRemote)
-            combined.addAll(localCanonical)
-            return CloudFavoriteReconcileResult(
-                mergedKeys = combined,
-                shouldPushToCloud = true,
-                pushMode = "merge",
-            )
-        }
-
+        // Quando a nuvem já possui registro salvo (hasRemote == true), a nuvem é a fonte de verdade
+        // — evita ressuscitar favoritos removidos pelo painel web ou por outro aparelho ao reabrir o app.
         return CloudFavoriteReconcileResult(
             mergedKeys = cleanRemote,
             shouldPushToCloud = false,

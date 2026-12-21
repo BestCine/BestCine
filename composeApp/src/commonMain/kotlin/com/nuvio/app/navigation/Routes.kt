@@ -38,6 +38,12 @@ data class DetailRoute(
     val type: String,
     val id: String,
     override val title: String? = null,
+    val autoOpenStreams: Boolean = false,
+    val initialVideoId: String? = null,
+    val initialSeasonNumber: Int? = null,
+    val initialEpisodeNumber: Int? = null,
+    val initialEpisodeTitle: String? = null,
+    val initialResumePositionMs: Long? = null,
 ) : AppRoute
 
 @Serializable

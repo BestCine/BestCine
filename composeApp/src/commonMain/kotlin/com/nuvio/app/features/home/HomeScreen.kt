@@ -1227,26 +1227,31 @@ fun HomeScreen(
                             val section = sectionsMap[settingsItem.key]
                             if (section != null && section.items.isNotEmpty()) {
                                 item(key = keyedSettingsItem.lazyKey, contentType = "catalog") {
-                                    HomeCatalogRowSection(
-                                        section = section,
-                                        entries = if (isDesktop) {
-                                            // The row is lazy, so desktop can expose the fetched catalog without
-                                            // composing every poster up front. Mobile keeps its compact preview.
+                                    val rowEntries = remember(section.items, homeCatalogPreviewLimit) {
+                                        if (isDesktop) {
                                             section.items
                                         } else {
                                             section.items.take(homeCatalogPreviewLimit)
-                                        },
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                        sectionPadding = homeSectionPadding,
-                                        onViewAllClick = if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
-                                            onCatalogClick?.let { { it(section) } }
+                                        }
+                                    }
+                                    val rowViewAllClick = remember(section, homeCatalogPreviewLimit, onCatalogClick) {
+                                        if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
+                                            onCatalogClick?.let { handler -> { handler(section) } }
                                         } else {
                                             null
-                                        },
+                                        }
+                                    }
+                                    HomeCatalogRowSection(
+                                        section = section,
+                                        entries = rowEntries,
+                                        modifier = Modifier.padding(bottom = 12.dp),
+                                        sectionPadding = homeSectionPadding,
+                                        onViewAllClick = rowViewAllClick,
                                         watchedKeys = watchedUiState.watchedKeys,
                                         fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                                         onPosterClick = onPosterClick,
                                         onPosterLongClick = onPosterLongClick,
+                                        posterCardStyle = posterCardStyle,
                                     )
                                 }
                             }

@@ -2212,7 +2212,7 @@
     <string name="downloads_error_open_partial_file_failed">No se pudo abrir el archivo de descarga parcial</string>
     <string name="downloads_error_partial_file_not_open">El archivo de descarga parcial no está abierto</string>
     <string name="downloads_error_write_partial_file_failed">No se pudo escribir el archivo de descarga parcial</string>
-    <string name="library_local_tab_title">Biblioteca Nuvio</string>
+    <string name="library_local_tab_title">Biblioteca BestCine</string>
     <string name="network_connection_issue">Problema de conexión</string>
     <string name="network_empty_response_body">Cuerpo de respuesta vacío</string>
     <string name="network_please_check_connection">Por favor verifique su conexión e inténtelo nuevamente.</string>

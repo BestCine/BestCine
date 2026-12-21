@@ -123,6 +123,12 @@ internal fun DetailsDestination(
         onPlay = onPlay,
         onPlayManually = onPlayManually,
         onOpenMeta = onOpenMeta,
+        autoOpenStreams = route.autoOpenStreams,
+        initialVideoId = route.initialVideoId,
+        initialSeasonNumber = route.initialSeasonNumber,
+        initialEpisodeNumber = route.initialEpisodeNumber,
+        initialEpisodeTitle = route.initialEpisodeTitle,
+        initialResumePositionMs = route.initialResumePositionMs,
         renderInlineStreamsPanel = { launch, embeddedHeader, onPanelBack, onPlaybackOpened, panelModifier ->
             EmbeddedDesktopStreamsPanel(
                 launch = launch,

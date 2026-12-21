@@ -2375,7 +2375,7 @@
     <string name="downloads_error_open_partial_file_failed">Failed to open partial download file</string>
     <string name="downloads_error_partial_file_not_open">Partial download file is not open</string>
     <string name="downloads_error_write_partial_file_failed">Failed to write partial download file</string>
-    <string name="library_local_tab_title">Nuvio Library</string>
+    <string name="library_local_tab_title">BestCine Library</string>
     <string name="network_connection_issue">Connection issue</string>
     <string name="network_empty_response_body">Empty response body</string>
     <string name="network_please_check_connection">Please check your connection and try again.</string>

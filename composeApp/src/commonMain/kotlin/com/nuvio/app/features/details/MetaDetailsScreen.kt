@@ -253,6 +253,12 @@ fun MetaDetailsScreen(
     onCompanyClick: ((MetaCompany, String) -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    autoOpenStreams: Boolean = false,
+    initialVideoId: String? = null,
+    initialSeasonNumber: Int? = null,
+    initialEpisodeNumber: Int? = null,
+    initialEpisodeTitle: String? = null,
+    initialResumePositionMs: Long? = null,
     renderInlineStreamsPanel: (@Composable (
         launch: StreamLaunch,
         embeddedHeader: (@Composable () -> Unit)?,
@@ -822,6 +828,13 @@ fun MetaDetailsScreen(
                 var activeMobileStreamsLaunch by remember(meta.id) { mutableStateOf<StreamLaunch?>(null) }
                 var showMobileAllEpisodesSheet by remember(meta.id) { mutableStateOf(false) }
                 var mobileStreamsOpenedFromAllEpisodes by remember(meta.id) { mutableStateOf(false) }
+                var consumedAutoOpenStreams by remember(
+                    meta.id,
+                    autoOpenStreams,
+                    initialVideoId,
+                    initialSeasonNumber,
+                    initialEpisodeNumber,
+                ) { mutableStateOf(false) }
                 val episodeListGroupedEpisodes = remember(
                     meta.videos,
                     meta.type,
@@ -1397,6 +1410,95 @@ fun MetaDetailsScreen(
                     val desktopSidePanelHazeState = rememberHazeState()
                     var selectedInlineEpisode by remember(meta.id) { mutableStateOf<MetaVideo?>(null) }
 
+                    LaunchedEffect(
+                        meta.id,
+                        meta.videos.size,
+                        autoOpenStreams,
+                        useMobileUnifiedUi,
+                        useDesktopDetailLayout,
+                        renderInlineStreamsPanel,
+                    ) {
+                        if (!autoOpenStreams || consumedAutoOpenStreams || renderInlineStreamsPanel == null) return@LaunchedEffect
+                        val isSeriesMeta = meta.type == "series" || hasEpisodes
+                        if (isSeriesMeta && meta.videos.isEmpty()) return@LaunchedEffect
+                        consumedAutoOpenStreams = true
+
+                        if (initialSeasonNumber != null) {
+                            selectedEpisodeListSeason = initialSeasonNumber
+                        }
+
+                        if (useDesktopDetailLayout && isSeriesMeta) {
+                            val matchedEp = meta.videos.firstOrNull { ep ->
+                                (initialSeasonNumber != null && initialEpisodeNumber != null &&
+                                    ep.season == initialSeasonNumber && ep.episode == initialEpisodeNumber) ||
+                                    (!initialVideoId.isNullOrBlank() && ep.id == initialVideoId)
+                            }
+                            if (matchedEp != null) {
+                                selectedInlineEpisode = matchedEp
+                            }
+                        } else if (useMobileUnifiedUi) {
+                            if (isSeriesMeta) {
+                                val matchedEp = meta.videos.firstOrNull { ep ->
+                                    (initialSeasonNumber != null && initialEpisodeNumber != null &&
+                                        ep.season == initialSeasonNumber && ep.episode == initialEpisodeNumber) ||
+                                        (!initialVideoId.isNullOrBlank() && ep.id == initialVideoId)
+                                }
+                                if (matchedEp != null) {
+                                    val season = matchedEp.season ?: initialSeasonNumber
+                                    val episode = matchedEp.episode ?: initialEpisodeNumber
+                                    val playbackVideoId = buildPlaybackVideoId(
+                                        parentMetaId = meta.id,
+                                        seasonNumber = season,
+                                        episodeNumber = episode,
+                                        fallbackVideoId = matchedEp.id,
+                                    )
+                                    val streamVideoId = matchedEp.id.takeIf { it.isNotBlank() } ?: initialVideoId ?: playbackVideoId
+                                    val savedProgress = watchProgressUiState.progressForVideo(
+                                        videoId = streamVideoId,
+                                        parentMetaId = meta.id,
+                                        seasonNumber = season,
+                                        episodeNumber = episode,
+                                    )?.takeUnless { it.isCompleted }
+                                    activeMobileStreamsLaunch = StreamLaunch(
+                                        type = meta.type,
+                                        videoId = streamVideoId,
+                                        parentMetaId = meta.id,
+                                        parentMetaType = meta.type,
+                                        title = meta.name,
+                                        logo = meta.logo,
+                                        poster = meta.poster,
+                                        background = meta.background,
+                                        seasonNumber = season,
+                                        episodeNumber = episode,
+                                        episodeTitle = matchedEp.title ?: initialEpisodeTitle,
+                                        episodeThumbnail = matchedEp.thumbnail,
+                                        pauseDescription = matchedEp.overview,
+                                        resumePositionMs = savedProgress?.lastPositionMs ?: initialResumePositionMs,
+                                        manualSelection = true,
+                                        profileId = shuffleProfileId,
+                                    )
+                                } else {
+                                    openMobilePrimaryStreamsSheet()
+                                }
+                            } else {
+                                activeMobileStreamsLaunch = StreamLaunch(
+                                    type = meta.type,
+                                    videoId = initialVideoId?.takeIf { it.isNotBlank() } ?: meta.id,
+                                    parentMetaId = meta.id,
+                                    parentMetaType = meta.type,
+                                    title = meta.name,
+                                    logo = meta.logo,
+                                    poster = meta.poster,
+                                    background = meta.background,
+                                    pauseDescription = meta.description,
+                                    resumePositionMs = movieProgress?.lastPositionMs ?: initialResumePositionMs,
+                                    manualSelection = true,
+                                    profileId = shuffleProfileId,
+                                )
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1870,14 +1972,9 @@ fun MetaDetailsScreen(
                                         .clip(sidePanelShape)
                                         .hazeEffect(state = desktopSidePanelHazeState) {
                                             inputScale = HazeInputScale.Fixed(0.66f)
-                                            blurRadius = 48.dp
+                                            blurRadius = 38.dp
                                         }
-                                        .background(Color(0xFF0A1219).copy(alpha = 0.82f))
-                                        .border(
-                                            width = 1.dp,
-                                            color = Color.White.copy(alpha = 0.08f),
-                                            shape = sidePanelShape,
-                                        ),
+                                        .background(Color(0xFF080A0F).copy(alpha = 0.62f)),
                                 ) {
                                     if (!hasEpisodes) {
                                         val movieLaunch = remember(
@@ -1994,6 +2091,7 @@ fun MetaDetailsScreen(
                                                     {
                                                         DesktopEpisodeStreamsPanelHeader(
                                                             episode = activeEpisode,
+                                                            resumePositionMs = epLaunch.resumePositionMs,
                                                             onBack = { selectedInlineEpisode = null },
                                                         )
                                                     },
@@ -2112,6 +2210,7 @@ fun MetaDetailsScreen(
                                                             if (usesNativeNuvioBottomSheet) closeUnifiedSheet()
                                                             selectedEpisodeForActions = ep
                                                         },
+                                                        mobileCardStyle = true,
                                                         modifier = Modifier.fillMaxSize(),
                                                     )
                                                 }
@@ -2132,6 +2231,7 @@ fun MetaDetailsScreen(
                                                     episodeNumber = sheetLaunch.episodeNumber,
                                                     episodeTitle = sheetLaunch.episodeTitle,
                                                     episodeOverview = sheetEpisodeOverview,
+                                                    resumePositionMs = sheetLaunch.resumePositionMs,
                                                     onBackToEpisodes = if (mobileStreamsOpenedFromAllEpisodes && hasEpisodes) {
                                                         {
                                                             activeMobileStreamsLaunch = null

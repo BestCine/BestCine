@@ -1316,7 +1316,7 @@ internal fun MainAppContent(
             }
         }
 
-        val openContinueWatchingDetails: (ContinueWatchingItem) -> Unit = { item ->
+        val openContinueWatchingDetailsWithOptions: (ContinueWatchingItem, Boolean) -> Unit = { item, autoOpenStreams ->
             coroutineScope.launch {
                 val rawId = item.parentMetaId.trim()
                 val rawType = item.parentMetaType.trim()
@@ -1361,17 +1361,35 @@ internal fun MainAppContent(
                         type = resolvedType,
                         id = resolvedId,
                         title = item.title,
+                        autoOpenStreams = autoOpenStreams && resolvedType != "tv",
+                        initialVideoId = if (autoOpenStreams) item.videoId else null,
+                        initialSeasonNumber = if (autoOpenStreams) item.seasonNumber else null,
+                        initialEpisodeNumber = if (autoOpenStreams) item.episodeNumber else null,
+                        initialEpisodeTitle = if (autoOpenStreams) item.episodeTitle else null,
+                        initialResumePositionMs = if (autoOpenStreams) item.resumePositionMs else null,
                     ),
                 )
             }
         }
+        val openContinueWatchingDetails: (ContinueWatchingItem) -> Unit = { item ->
+            openContinueWatchingDetailsWithOptions(item, false)
+        }
 
         val onContinueWatchingClick: (ContinueWatchingItem) -> Unit = { item ->
+            val autoPlayEnabled = StreamAutoPlayPolicy.isEffectivelyEnabled(playerSettingsUiState)
+            val isLiveTvItem = item.parentMetaType.equals("tv", ignoreCase = true) &&
+                item.parentMetaId.trim().startsWith("bestcine_tv_", ignoreCase = true)
             if (
                 !item.isCloudLibraryContinueWatchingItem() &&
                 continueWatchingPreferencesUiState.clickAction.opensDetails(item)
             ) {
-                openContinueWatchingDetails(item)
+                openContinueWatchingDetailsWithOptions(item, false)
+            } else if (
+                !item.isCloudLibraryContinueWatchingItem() &&
+                !isLiveTvItem &&
+                !autoPlayEnabled
+            ) {
+                openContinueWatchingDetailsWithOptions(item, true)
             } else {
                 openContinueWatching(item, false, false)
             }

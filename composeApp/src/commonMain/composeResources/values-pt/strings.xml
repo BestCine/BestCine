@@ -1756,7 +1756,7 @@
     <string name="downloads_error_open_partial_file_failed">Falha ao abrir o ficheiro parcial da transferência</string>
     <string name="downloads_error_partial_file_not_open">O ficheiro parcial da transferência não está aberto</string>
     <string name="downloads_error_write_partial_file_failed">Falha ao escrever no ficheiro parcial da transferência</string>
-    <string name="library_local_tab_title">Biblioteca Nuvio</string>
+    <string name="library_local_tab_title">Biblioteca BestCine</string>
     <string name="network_connection_issue">Problema de ligação</string>
     <string name="network_empty_response_body">Corpo da resposta vazio</string>
     <string name="network_please_check_connection">Verifica a tua ligação e tenta novamente.</string>

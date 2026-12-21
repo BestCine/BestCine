@@ -30,32 +30,31 @@ class BestCineTvFavoritesSyncTest {
         )
         assertEquals(setOf("bc_ch::abertos::globo sp"), res.mergedKeys)
         assertTrue(res.shouldPushToCloud)
-        assertEquals("merge", res.pushMode)
+        assertEquals("replace", res.pushMode)
     }
 
     @Test
-    fun firstSyncWithBothLocalAndRemoteMergesWithoutDataLoss() {
+    fun syncWithRemoteRespectsRemovalsWithoutResurrectingLocalChannels() {
         val res = BestCineTvRepository.reconcileCloudFavorites(
-            localKeys = setOf("bc_ch::abertos::globo sp"),
+            localKeys = setOf("bc_ch::abertos::globo sp", "bc_ch::esportes::sportv"),
             remoteKeys = listOf("bc_ch::esportes::sportv"),
             hasRemote = true,
             alreadySyncedForToken = false,
         )
         assertEquals(
-            setOf("bc_ch::esportes::sportv", "bc_ch::abertos::globo sp"),
+            setOf("bc_ch::esportes::sportv"),
             res.mergedKeys,
         )
-        assertTrue(res.shouldPushToCloud)
-        assertEquals("merge", res.pushMode)
+        assertFalse(res.shouldPushToCloud)
     }
 
     @Test
-    fun subsequentSyncRespectsRemoteClear() {
+    fun syncRespectsRemoteClearEvenAfterRestart() {
         val res = BestCineTvRepository.reconcileCloudFavorites(
             localKeys = setOf("bc_ch::abertos::globo sp"),
             remoteKeys = emptyList(),
             hasRemote = true,
-            alreadySyncedForToken = true,
+            alreadySyncedForToken = false,
         )
         assertEquals(emptySet(), res.mergedKeys)
         assertFalse(res.shouldPushToCloud)

@@ -1035,8 +1035,12 @@ internal fun StreamList(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                horizontal = if (compactDesktopStyle) 6.dp else 12.dp,
-                vertical = if (compactDesktopStyle) 6.dp else 12.dp,
+                horizontal = when {
+                    compactDesktopStyle && !isDesktop -> 12.dp
+                    compactDesktopStyle -> 6.dp
+                    else -> 12.dp
+                },
+                vertical = if (compactDesktopStyle) 8.dp else 12.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
@@ -1091,7 +1095,7 @@ internal fun StreamList(
                     streamSections.forEach { section ->
                         streamSection(
                             section = section,
-                            showHeader = uiState.selectedFilter == null,
+                            showHeader = uiState.selectedFilter == null && (!compactDesktopStyle || streamSections.size > 1),
                             debridEnabled = debridEnabled,
                             appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                             showFileSizeBadges = streamBadgeSettings.showFileSizeBadges,
@@ -1271,6 +1275,7 @@ private fun LazyListScope.streamSection(
                         StreamQuickDownloadButton(
                             downloadItem = downloadItem,
                             isResolving = isResolvingDownload,
+                            compactBorderless = compactDesktopStyle,
                             onClick = { onStreamDownload(stream) },
                         )
                     }
@@ -1279,11 +1284,7 @@ private fun LazyListScope.streamSection(
                 },
             )
             if (compactDesktopStyle) {
-                androidx.compose.material3.HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    thickness = 1.dp,
-                    color = Color.White.copy(alpha = 0.06f),
-                )
+                Spacer(modifier = Modifier.height(if (!isDesktop) 10.dp else 6.dp))
             } else {
                 Spacer(modifier = Modifier.height(10.dp))
             }
@@ -1307,6 +1308,7 @@ private fun StreamItem.isQuickDownloadable(debridEnabled: Boolean): Boolean {
 private fun StreamQuickDownloadButton(
     downloadItem: DownloadItem?,
     isResolving: Boolean,
+    compactBorderless: Boolean = false,
     onClick: () -> Unit,
 ) {
     val status = downloadItem?.status
@@ -1315,6 +1317,7 @@ private fun StreamQuickDownloadButton(
     val containerColor = when {
         isCompleted -> Color(0xFF16A34A).copy(alpha = 0.20f)
         isDownloading -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+        compactBorderless -> Color.White.copy(alpha = 0.08f)
         else -> Color.White.copy(alpha = 0.08f)
     }
     val borderColor = when {
@@ -1326,10 +1329,16 @@ private fun StreamQuickDownloadButton(
 
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(if (compactBorderless) 34.dp else 36.dp)
             .clip(CircleShape)
             .background(containerColor)
-            .border(width = 1.dp, color = borderColor, shape = CircleShape)
+            .then(
+                if (compactBorderless && !isCompleted && !isDownloading) {
+                    Modifier
+                } else {
+                    Modifier.border(width = 1.dp, color = borderColor, shape = CircleShape)
+                },
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
