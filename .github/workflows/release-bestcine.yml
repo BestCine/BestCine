@@ -250,7 +250,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
+          - runner: macos-15
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
@@ -334,7 +334,7 @@ jobs:
   macos-arm64-only:
     name: macOS arm64 (.dmg) [isolado]
     if: inputs.targets == 'macos-arm64-only'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       MACOS_ARCH: arm64
