@@ -1,6 +1,7 @@
 package com.nuvio.app.bestcine
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.bestcine.catalog.BestCineSmartCatalogsSync
 import com.nuvio.app.bestcine.tv.BestCineTvRepository
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -809,6 +810,12 @@ object BestCineAccountRepository {
                             addons = activeAddons,
                             bestCineManifestUrl = manifestUrl,
                         )
+                        runCatching {
+                            BestCineSmartCatalogsSync.pullFromServer(
+                                profileId = ProfileRepository.activeProfileId.coerceIn(1, 6),
+                                force = false,
+                            )
+                        }
                         HomeRepository.refresh(addons = activeAddons, force = true)
                         val latestUser = _state.value.session?.user ?: currentSession.user
                         val updatedSession = currentSession.copy(

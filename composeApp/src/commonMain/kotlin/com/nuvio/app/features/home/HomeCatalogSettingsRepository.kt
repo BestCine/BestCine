@@ -1,5 +1,9 @@
 package com.nuvio.app.features.home
 
+import com.nuvio.app.bestcine.bestCineCurrentTimeMillis
+import com.nuvio.app.bestcine.catalog.BestCineSmartCatalogsConfigDto
+import com.nuvio.app.bestcine.catalog.BestCineSmartCatalogsPushConfigDto
+import com.nuvio.app.bestcine.catalog.BestCineSmartCatalogsSync
 import com.nuvio.app.bestcine.catalog.BestCineStreamingCatalogConfig
 import com.nuvio.app.bestcine.catalog.BestCineStreamingCatalogs
 import com.nuvio.app.features.addons.AddonRepository
@@ -109,6 +113,7 @@ private data class StoredHomeCatalogSettingsPayload(
     val streamingCatalogProviders: List<String> = emptyList(),
     val streamingCatalogIncludeMovies: Boolean = true,
     val streamingCatalogIncludeSeries: Boolean = true,
+    val smartCatalogsUpdatedAtMs: Long = 0L,
 )
 
 object HomeCatalogSettingsRepository {
@@ -155,8 +160,10 @@ object HomeCatalogSettingsRepository {
     private var streamingCatalogProviders: List<String> = emptyList()
     private var streamingCatalogIncludeMovies = true
     private var streamingCatalogIncludeSeries = true
+    private var smartCatalogsUpdatedAtMs = 0L
 
     fun onProfileChanged() {
+        BestCineSmartCatalogsSync.onProfileChanged()
         hasLoaded = false
         preferences = emptyMap()
         heroEnabled = true
@@ -172,6 +179,7 @@ object HomeCatalogSettingsRepository {
         streamingCatalogProviders = emptyList()
         streamingCatalogIncludeMovies = true
         streamingCatalogIncludeSeries = true
+        smartCatalogsUpdatedAtMs = 0L
         definitions = emptyList()
         collectionDefinitions = emptyList()
         snapshotRef.value = emptySnapshot
@@ -182,6 +190,7 @@ object HomeCatalogSettingsRepository {
     }
 
     fun clearLocalState() {
+        BestCineSmartCatalogsSync.onProfileChanged()
         hasLoaded = false
         definitions = emptyList()
         collectionDefinitions = emptyList()
@@ -201,6 +210,7 @@ object HomeCatalogSettingsRepository {
         streamingCatalogProviders = emptyList()
         streamingCatalogIncludeMovies = true
         streamingCatalogIncludeSeries = true
+        smartCatalogsUpdatedAtMs = 0L
         snapshotRef.value = emptySnapshot
         lastPersistedPayload = null
         _uiState.value = HomeCatalogSettingsUiState()
@@ -579,7 +589,10 @@ object HomeCatalogSettingsRepository {
         applyStreamingCatalogConfigChange()
     }
 
-    private fun applyStreamingCatalogConfigChange() {
+    private fun applyStreamingCatalogConfigChange(pushRemote: Boolean = true) {
+        if (pushRemote) {
+            smartCatalogsUpdatedAtMs = maxOf(bestCineCurrentTimeMillis(), smartCatalogsUpdatedAtMs + 1L)
+        }
         val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons()
         definitions = buildHomeCatalogDefinitions(enabledAddons)
         lastCatalogSync = null
@@ -588,6 +601,117 @@ object HomeCatalogSettingsRepository {
         publish()
         persist()
         HomeRepository.refresh(enabledAddons, force = false)
+        if (pushRemote) {
+            BestCineSmartCatalogsSync.schedulePush()
+        }
+    }
+
+    fun smartCatalogsUpdatedAtMs(): Long {
+        ensureLoaded()
+        return smartCatalogsUpdatedAtMs
+    }
+
+    fun recordSyncedSmartCatalogsTimestamp(updatedAtMs: Long) {
+        ensureLoaded()
+        if (updatedAtMs <= smartCatalogsUpdatedAtMs) return
+        smartCatalogsUpdatedAtMs = updatedAtMs
+        persist()
+    }
+
+    fun hasNonDefaultSmartCatalogsConfig(): Boolean {
+        ensureLoaded()
+        return !showBestCineDefaultCatalogs ||
+            !releasesCatalogEnabled ||
+            !momentCatalogEnabled ||
+            !seasonalCatalogEnabled ||
+            runtimeCatalogsEnabled ||
+            streamingCatalogsEnabled ||
+            !streamingCatalogIncludeMovies ||
+            !streamingCatalogIncludeSeries ||
+            (runtimeCatalogIds.isNotEmpty() && runtimeCatalogIds != BestCineStreamingCatalogs.defaultRuntimeIds) ||
+            (streamingCatalogProviders.isNotEmpty() && streamingCatalogProviders != BestCineStreamingCatalogs.defaultStarterProviderIds)
+    }
+
+    fun exportSmartCatalogsForSync(): BestCineSmartCatalogsPushConfigDto {
+        ensureLoaded()
+        val effectiveRuntimes = if (!runtimeCatalogsEnabled && runtimeCatalogIds.isEmpty()) {
+            BestCineStreamingCatalogs.defaultRuntimeIds
+        } else {
+            runtimeCatalogIds
+        }
+        val effectiveProviders = if (!streamingCatalogsEnabled && streamingCatalogProviders.isEmpty()) {
+            BestCineStreamingCatalogs.defaultStarterProviderIds
+        } else {
+            streamingCatalogProviders
+        }
+        val ts = if (smartCatalogsUpdatedAtMs > 0L) smartCatalogsUpdatedAtMs else bestCineCurrentTimeMillis()
+        return BestCineSmartCatalogsPushConfigDto(
+            defaultHomeCatalogs = showBestCineDefaultCatalogs,
+            lancamentos = releasesCatalogEnabled,
+            momento = momentCatalogEnabled,
+            sazonal = seasonalCatalogEnabled,
+            tempoAtivo = runtimeCatalogsEnabled,
+            tempoRapidos = BestCineStreamingCatalogs.RUNTIME_QUICK_MOVIES_ID in effectiveRuntimes,
+            tempoMini = BestCineStreamingCatalogs.RUNTIME_SHORT_SERIES_ID in effectiveRuntimes,
+            tempoEpicos = BestCineStreamingCatalogs.RUNTIME_EPIC_MOVIES_ID in effectiveRuntimes,
+            streamingAtivo = streamingCatalogsEnabled,
+            streamingMovies = streamingCatalogIncludeMovies,
+            streamingSeries = streamingCatalogIncludeSeries,
+            streamingPlatforms = effectiveProviders,
+            updatedAt = ts,
+        )
+    }
+
+    fun applyRemoteSmartCatalogsConfig(
+        remote: BestCineSmartCatalogsConfigDto,
+        remoteUpdatedAtMs: Long,
+    ): Boolean {
+        ensureLoaded()
+        val nextRuntimes = BestCineStreamingCatalogs.normalizeRuntimeIds(
+            buildList {
+                if (remote.tempoRapidos) add(BestCineStreamingCatalogs.RUNTIME_QUICK_MOVIES_ID)
+                if (remote.tempoMini) add(BestCineStreamingCatalogs.RUNTIME_SHORT_SERIES_ID)
+                if (remote.tempoEpicos) add(BestCineStreamingCatalogs.RUNTIME_EPIC_MOVIES_ID)
+            },
+        )
+        val nextProviders = BestCineStreamingCatalogs.normalizeProviderIds(remote.streamingPlatforms)
+        var nextMovies = remote.streamingMovies
+        var nextSeries = remote.streamingSeries
+        if (!nextMovies && !nextSeries) {
+            nextMovies = true
+        }
+
+        val changed = showBestCineDefaultCatalogs != remote.defaultHomeCatalogs ||
+            releasesCatalogEnabled != remote.lancamentos ||
+            momentCatalogEnabled != remote.momento ||
+            seasonalCatalogEnabled != remote.sazonal ||
+            runtimeCatalogsEnabled != remote.tempoAtivo ||
+            runtimeCatalogIds != nextRuntimes ||
+            streamingCatalogsEnabled != remote.streamingAtivo ||
+            streamingCatalogProviders != nextProviders ||
+            streamingCatalogIncludeMovies != nextMovies ||
+            streamingCatalogIncludeSeries != nextSeries
+
+        showBestCineDefaultCatalogs = remote.defaultHomeCatalogs
+        releasesCatalogEnabled = remote.lancamentos
+        momentCatalogEnabled = remote.momento
+        seasonalCatalogEnabled = remote.sazonal
+        runtimeCatalogsEnabled = remote.tempoAtivo
+        runtimeCatalogIds = nextRuntimes
+        streamingCatalogsEnabled = remote.streamingAtivo
+        streamingCatalogProviders = nextProviders
+        streamingCatalogIncludeMovies = nextMovies
+        streamingCatalogIncludeSeries = nextSeries
+        if (remoteUpdatedAtMs > smartCatalogsUpdatedAtMs) {
+            smartCatalogsUpdatedAtMs = remoteUpdatedAtMs
+        }
+
+        if (changed) {
+            applyStreamingCatalogConfigChange(pushRemote = false)
+        } else {
+            persist()
+        }
+        return changed
     }
 
     fun resetToDefaults() {
@@ -605,6 +729,7 @@ object HomeCatalogSettingsRepository {
         streamingCatalogProviders = emptyList()
         streamingCatalogIncludeMovies = true
         streamingCatalogIncludeSeries = true
+        smartCatalogsUpdatedAtMs = maxOf(bestCineCurrentTimeMillis(), smartCatalogsUpdatedAtMs + 1L)
         preferences = emptyMap()
         val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons()
         definitions = buildHomeCatalogDefinitions(enabledAddons)
@@ -614,6 +739,7 @@ object HomeCatalogSettingsRepository {
         persist()
         HomeRepository.refresh(enabledAddons, force = false)
         HomeCatalogSettingsSyncService.triggerPush()
+        BestCineSmartCatalogsSync.schedulePush()
     }
 
     fun moveUp(key: String) {
@@ -665,6 +791,7 @@ object HomeCatalogSettingsRepository {
             streamingCatalogProviders = BestCineStreamingCatalogs.normalizeProviderIds(parsedPayload.streamingCatalogProviders)
             streamingCatalogIncludeMovies = parsedPayload.streamingCatalogIncludeMovies
             streamingCatalogIncludeSeries = parsedPayload.streamingCatalogIncludeSeries
+            smartCatalogsUpdatedAtMs = parsedPayload.smartCatalogsUpdatedAtMs
             if (!streamingCatalogIncludeMovies && !streamingCatalogIncludeSeries) {
                 streamingCatalogIncludeMovies = true
             }
@@ -822,6 +949,7 @@ object HomeCatalogSettingsRepository {
                 streamingCatalogProviders = streamingCatalogProviders,
                 streamingCatalogIncludeMovies = streamingCatalogIncludeMovies,
                 streamingCatalogIncludeSeries = streamingCatalogIncludeSeries,
+                smartCatalogsUpdatedAtMs = smartCatalogsUpdatedAtMs,
             ),
         )
         if (payload == lastPersistedPayload) return
@@ -884,7 +1012,7 @@ object HomeCatalogSettingsRepository {
         val catalogDefinitionsByKey = definitions.associateBy { it.key }
         val collectionDefinitionsByKey = collectionDefinitions.associateBy { it.key }
         val items = preferences.values
-            .filterNot { ServerCatalog.isServerKey(it.key) || BestCineStreamingCatalogs.isStreamingKey(it.key) }
+            .filterNot { ServerCatalog.isServerKey(it.key) }
             .sortedBy { it.order }
             .map { pref ->
             val catalogDefinition = catalogDefinitionsByKey[pref.key]
@@ -919,6 +1047,7 @@ object HomeCatalogSettingsRepository {
         return SyncHomeCatalogPayload(
             showCatalogType = showCatalogType,
             hideUnreleasedContent = hideUnreleasedContent,
+            updatedAt = bestCineCurrentTimeMillis(),
             items = items,
         )
     }
@@ -946,6 +1075,7 @@ object HomeCatalogSettingsRepository {
             }
             preferences = preservedPreferences + remotePreferences
             normalizePreferences()
+            enforcePinnedCollectionsAtTop()
         }
         hasLoaded = true
         publish()
@@ -1052,14 +1182,20 @@ object HomeCatalogSettingsRepository {
         return key.removeSuffix(suffix)
     }
 
-    private fun SyncCatalogItem.preferenceKey(): String =
-        key.ifBlank {
+    private fun SyncCatalogItem.preferenceKey(): String {
+        val raw = key.ifBlank {
             if (isCollection) {
                 "collection_$collectionId"
             } else {
                 "$addonId:$type:$catalogId"
             }
         }
+        return if (raw.startsWith("bestcine_tmdb_br:")) {
+            "bestcine_streaming_br:" + raw.removePrefix("bestcine_tmdb_br:")
+        } else {
+            raw
+        }
+    }
 
     private fun String.requiresExplicitSyncKey(): Boolean =
         !startsWith("collection_") && count { it == ':' } > 2

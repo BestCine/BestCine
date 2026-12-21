@@ -89,10 +89,74 @@ fi
 cp "$icon_source" "$app_dir/${NUVIO_LINUX_SHORTCUT_NAME}.png"
 ln -sf "${NUVIO_LINUX_SHORTCUT_NAME}.png" "$app_dir/.DirIcon"
 
+# Bundle libmpv and non-core multimedia shared libraries into usr/lib so the
+# AppImage works out of the box on distros without system mpv-libs (e.g. Fedora)
+# while excluding core glibc/X11/Wayland/GPU/audio system libraries per AppImage
+# best practices.
+bundle_dir="$app_dir/usr/lib"
+mkdir -p "$bundle_dir"
+
+is_excluded_syslib() {
+    local name="$1"
+    case "$name" in
+        linux-vdso.so*|ld-linux*.so*|libc.so*|libm.so*|libdl.so*|librt.so*|libpthread.so*|libresolv.so*|libnsl.so*|libutil.so*|libcrypt.so*|libanl.so*|libmvec.so*) return 0 ;;
+        libgcc_s.so*|libstdc++.so*|libgomp.so*) return 0 ;;
+        libGL.so*|libGLX*.so*|libGLdispatch.so*|libEGL.so*|libGLES*.so*|libOpenGL.so*|libdrm*.so*|libgbm.so*|libvulkan.so*|libcuda*.so*|libnvidia*.so*) return 0 ;;
+        libX11*.so*|libXext.so*|libXrender.so*|libXrandr.so*|libXi.so*|libXfixes.so*|libXcursor.so*|libXdamage.so*|libXcomposite.so*|libXinerama.so*|libXtst.so*|libXxf86vm.so*|libXau.so*|libXdmcp.so*|libxcb*.so*|libxshmfence.so*|libICE.so*|libSM.so*|libXss.so*) return 0 ;;
+        libwayland-*.so*|libxkbcommon*.so*) return 0 ;;
+        libasound.so*|libpulse*.so*|libpipewire-*.so*|libjack*.so*|libsndio.so*) return 0 ;;
+        libgtk-*.so*|libgdk-*.so*|libgdk_pixbuf-*.so*|libglib-*.so*|libgobject-*.so*|libgio-*.so*|libgmodule-*.so*|libgthread-*.so*|libpango*.so*|libcairo*.so*|libatk*.so*|libharfbuzz*.so*|libfontconfig.so*|libfreetype.so*|libexpat.so*|libpixman-*.so*|libthai.so*|libfribidi.so*|libepoxy.so*) return 0 ;;
+        libdbus-*.so*|libsystemd.so*|libudev.so*|libcap.so*|libselinux.so*|libpcre*.so*|libffi.so*|libz.so*|libbz2.so*|liblzma.so*|libzstd.so*|libuuid.so*|libmount.so*|libblkid.so*|libattr.so*|libacl.so*|libgpg-error.so*|libgcrypt.so*) return 0 ;;
+        libssl.so*|libcrypto.so*|libgnutls.so*|libnss*.so*|libnspr*.so*|libp11-kit.so*|libtasn1.so*|libnettle.so*|libhogweed.so*|libgmp.so*|libcom_err.so*|libgssapi_krb5.so*|libkrb5*.so*|libk5crypto.so*|libkeyutils.so*) return 0 ;;
+        libwebkit2gtk-*.so*|libjavascriptcoregtk-*.so*|libsoup-*.so*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+bundle_shared_lib_tree() {
+    local target="$1"
+    [[ -f "$target" ]] || return 0
+    while IFS= read -r line; do
+        local lib_path=""
+        if [[ "$line" == *"=> /"* ]]; then
+            lib_path="$(printf '%s\n' "$line" | awk '{for(i=1;i<=NF;i++) if($i=="=>") {print $(i+1); break}}')"
+        elif [[ "$line" == /* ]]; then
+            lib_path="$(printf '%s\n' "$line" | awk '{print $1}')"
+        fi
+        [[ -n "$lib_path" && -f "$lib_path" ]] || continue
+        local soname
+        soname="$(basename "$lib_path")"
+        if is_excluded_syslib "$soname"; then
+            continue
+        fi
+        if [[ ! -e "$bundle_dir/$soname" ]]; then
+            cp -L "$lib_path" "$bundle_dir/$soname" 2>/dev/null || continue
+        fi
+    done < <(ldd "$target" 2>/dev/null || true)
+}
+
+libmpv_host="$(ldconfig -p 2>/dev/null | awk '/libmpv\.so\.2/{print $NF; exit}')"
+if [[ -z "$libmpv_host" ]]; then
+    libmpv_host="$(find /usr/lib /usr/lib64 /lib -maxdepth 3 -name 'libmpv.so.2' 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -n "$libmpv_host" && -f "$libmpv_host" ]]; then
+    cp -L "$libmpv_host" "$bundle_dir/libmpv.so.2"
+    ln -sf "libmpv.so.2" "$bundle_dir/libmpv.so"
+    bundle_shared_lib_tree "$libmpv_host"
+    printf 'Bundled libmpv + %d fallback shared libs into AppDir/usr/lib\n' "$(find "$bundle_dir" -maxdepth 1 -type f | wc -l)"
+else
+    echo "Warning: libmpv.so.2 not found on build host; AppImage will rely on host libmpv." >&2
+fi
+
 cat > "$app_dir/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Append bundled multimedia runtime libs as fallback (uses native distro libmpv
+# when available, and falls back seamlessly to bundled libmpv on distros like Fedora).
+if [[ -d "$here/usr/lib" ]]; then
+    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}$here/usr/lib"
+fi
 executable_path="$here/bin/BestCine"
 if [[ ! -x "$executable_path" ]]; then
     executable_path="$here/bin/bestcine"

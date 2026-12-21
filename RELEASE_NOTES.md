@@ -1,36 +1,34 @@
-## 🎬 BestCine v1.1.33 — Windows, macOS, Linux, Android & iOS
+## 🎬 BestCine v1.1.34 — Windows, macOS, Linux, Android & iOS
 
 Player e cliente de mídia open-source multiplataforma configurável pelo usuário, baseado no projeto **[NuvioMedia / NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop)** sob licença **GPL-3.0**.
 
 ### 🌐 Portal Oficial de Downloads
 👉 **https://bestcine.github.io**
 
-### ✨ Novidades, Melhorias e Correções desta versão (v1.1.33)
-- **Nova tela de Detalhes e Fontes no Desktop (Windows, macOS e Linux):**
-  - Filmes e Séries agora contam com painel lateral unificado de fontes diretamente na tela de detalhes, sem precisar alternar de página.
-  - Filtros rápidos por provedor (`Todos`, `BestCine`, `Torrentio`, etc.) e cards mais compactos e organizados com qualidade, idioma e informações técnicas.
-  - Barra de rolagem refinada no Desktop e remoção da barra de rolagem flutuante que aparecia no meio da tela de detalhes.
-- **DLNA mais estável para Filmes e Séries:**
-  - Aplicadas em Filmes e Séries as mesmas proteções de estabilidade e resiliência de conexão da TV ao Vivo em todas as plataformas (Windows, macOS, Linux, Android e iOS), reduzindo desconexões em oscilações de rede.
-- **DLNA Inteligente e Troca Direta sem Desconectar:**
-  - Agora é possível trocar de canal, alternar de fonte ou sair de um canal ao vivo direto para um Filme ou Série sem precisar parar o envio e reconectar o DLNA.
-  - Na TV ao Vivo com DLNA ativo, selecionar outro canal não interrompe o que está sendo exibido na TV nem inicia a primeira fonte automaticamente — basta escolher a fonte desejada ou tocar no botão **`Enviar`** no player.
-  - Memória persistente da última fonte escolhida por canal em Desktop, Android e iOS.
-- **Nova interface flutuante do DLNA:**
-  - Barra de controle DLNA discreta na barra superior do Desktop, barra compacta retrátil (com opção de encolher e expandir novamente) com espaçamento adequado acima da lista de fontes nas telas de Detalhes/Fontes, e bolha retrátil compacta no canto inferior direito no Android e iOS.
-- **Correção no iOS (iPhone):**
-  - Corrigido o bug em que abrir um título a partir da **Biblioteca** ou **Perfil** mantinha o botão nativo **`< Mais`** visível no topo da tela e sobre o player em tela cheia.
-- **Coleções (`.json`) e Sincronização:**
-  - Adicionado aviso claro quando um arquivo `.json` importado excede o limite de **1 MB** da sincronização na nuvem, além de sincronização imediata após importações válidas.
+### ✨ Novidades, Melhorias e Correções desta versão (v1.1.34)
+- **Linux — Novo pacote oficial `.flatpak` + `.AppImage` blindado:**
+  - Adicionado instalador oficial **`BestCine-Linux-x86_64-1.1.34.flatpak`** (`com.bestcine.app`), autossuficiente com `libmpv`, codecs extras e aceleração de hardware (VAAPI Intel/Nvidia, Wayland, X11 e Vulkan).
+  - O **`BestCine-Linux-x86_64-1.1.34.AppImage`** agora embute `libmpv` e bibliotecas multimídia como fallback automático, rodando direto em distribuições como Fedora, Ubuntu, Mint e Arch sem exigir instalação manual de dependências de vídeo.
+- **Nova experiência de episódios e fontes no Celular (Android & iOS):**
+  - Painel compacto na tela de detalhes exibindo até **5 episódios por vez**, com seletor de temporada, busca rápida e botão **"Ver todos os X episódios"**, evitando rolagem excessiva em séries com muitos episódios.
+  - Navegação fluida em folha unificada (sem piscada) ao alternar entre *Todos os episódios* e a lista de *Fontes*.
+  - Botão **Voltar** físico/gesto do Android agora retorna corretamente da lista de fontes para a lista de episódios dentro do painel, mantendo intactas as correções de navegação no iOS.
+- **Sinopse dos episódios restaurada (Desktop e Mobile):**
+  - Prévia de até 2 linhas da sinopse diretamente em cada episódio da lista (Windows, macOS, Linux, Android e iOS).
+  - Bloco de sinopse expansível (*"Mostrar mais / Mostrar menos"*) no topo da tela de Fontes de episódios.
+- **Sincronização na nuvem de Catálogos Inteligentes e Tela Inicial:**
+  - Catálogos Inteligentes (Lançamentos, Sessão do Momento, Sazonal, Duração e Plataformas de Streaming BR) agora sincronizam automaticamente entre todos os dispositivos da conta (PC, celular, Smart TV e painel web).
+  - Ordem, visibilidade e títulos personalizados das fileiras da **Tela Inicial** agora sincronizam em nuvem com o painel web e demais aparelhos da conta.
 - **Persistência de login após atualizações:**
   - Mantida a persistência das sessões da conta **BestCine**, **Trakt**, **Simkl** e **Conta Nuvio** ao atualizar o aplicativo em todas as plataformas (Windows, macOS, Linux, Android e iOS).
 
 ### 📦 Instaladores desta versão
-- **Windows PC (x64):** `BestCine-Windows-x64-1.1.33.msi`
-- **macOS Apple Silicon (M1–M4):** `BestCine-macOS-arm64-1.1.33.dmg`
-- **macOS Intel:** `BestCine-macOS-x86_64-1.1.33.dmg`
-- **Linux (x64):** `BestCine-Linux-x86_64-1.1.33.AppImage`
-- **Android Celular/Tablet:** `BestCine-Android-universal-1.1.33.apk`
-- **iOS (iPhone / iPad — SideStore / AltStore / Sideloadly / TrollStore):** `BestCine-iOS-1.1.33.ipa`
+- **Windows PC (x64):** `BestCine-Windows-x64-1.1.34.msi`
+- **macOS Apple Silicon (M1–M4):** `BestCine-macOS-arm64-1.1.34.dmg`
+- **macOS Intel:** `BestCine-macOS-x86_64-1.1.34.dmg`
+- **Linux (x64 — AppImage Universal):** `BestCine-Linux-x86_64-1.1.34.AppImage`
+- **Linux (x64 — Flatpak Oficial):** `BestCine-Linux-x86_64-1.1.34.flatpak`
+- **Android Celular/Tablet:** `BestCine-Android-universal-1.1.34.apk`
+- **iOS (iPhone / iPad — SideStore / AltStore / Sideloadly / TrollStore):** `BestCine-iOS-1.1.34.ipa`
 
 > **Créditos (GPL-3.0):** Baseado no projeto open-source [NuvioMedia / NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop) (Tapframe e contribuidores). O BestCine é um projeto independente e não é afiliado ao Nuvio.

@@ -72,8 +72,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -2064,6 +2067,7 @@ internal fun DesktopSeriesSidePanelEpisodes(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DesktopSidePanelEpisodeRow(
     episode: MetaVideo,
@@ -2092,10 +2096,11 @@ private fun DesktopSidePanelEpisodeRow(
             .fillMaxWidth()
             .clip(rowShape)
             .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
-            .clickable(
+            .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
+                onLongClick = onSecondaryClick,
             )
             .secondaryClick(onSecondaryClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -2186,6 +2191,19 @@ private fun DesktopSidePanelEpisodeRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val overviewText = episode.overview?.trim()?.takeIf { it.isNotBlank() }
+            if (overviewText != null) {
+                Text(
+                    text = overviewText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                    ),
+                    color = Color.White.copy(alpha = if (isWatched) 0.48f else 0.64f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         Icon(
@@ -2264,10 +2282,610 @@ internal fun DesktopEpisodeStreamsPanelHeader(
                 }
             }
         }
+        EpisodeSynopsisBlock(
+            overview = episode.overview,
+            horizontalPadding = 12.dp,
+            bottomPadding = 8.dp,
+        )
         HorizontalDivider(
             modifier = Modifier.padding(horizontal = 12.dp),
             thickness = 1.dp,
             color = Color.White.copy(alpha = 0.07f),
+        )
+    }
+}
+
+@Composable
+private fun EpisodeSynopsisBlock(
+    overview: String?,
+    horizontalPadding: Dp,
+    bottomPadding: Dp,
+) {
+    val cleanOverview = overview?.trim()?.takeIf { it.isNotBlank() } ?: return
+    var expanded by remember(cleanOverview) { mutableStateOf(false) }
+    var hasOverflow by remember(cleanOverview) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                enabled = hasOverflow || expanded,
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                onClick = { expanded = !expanded },
+            )
+            .padding(horizontal = horizontalPadding)
+            .padding(bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = cleanOverview,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.sp,
+                lineHeight = 16.5.sp,
+            ),
+            color = Color.White.copy(alpha = 0.72f),
+            maxLines = if (expanded) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+                if (!expanded) {
+                    hasOverflow = result.hasVisualOverflow
+                }
+            },
+        )
+        if (hasOverflow || expanded) {
+            Text(
+                text = if (expanded) "Mostrar menos" else "Mostrar mais",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+private val MobileUnifiedPanelBg = Color(0xFF0A1219).copy(alpha = 0.90f)
+private val MobileUnifiedPanelBorder = Color.White.copy(alpha = 0.08f)
+
+@Composable
+internal fun MobileSeriesPanelHeader(
+    meta: MetaDetails,
+    groupedEpisodes: Map<Int, List<MetaVideo>>,
+    seasons: List<Int>,
+    currentSeason: Int,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onSeasonSelect: (Int) -> Unit,
+    onSeasonLongPress: ((Int) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val topShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(topShape)
+            .background(MobileUnifiedPanelBg)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(MobileUnifiedPanelBorder, Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
+            }
+            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
+    ) {
+        DesktopSeriesSeasonAndSearchBar(
+            meta = meta,
+            seasons = seasons,
+            groupedEpisodes = groupedEpisodes,
+            currentSeason = currentSeason,
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
+            onSelectSeason = onSeasonSelect,
+            onSeasonLongPress = onSeasonLongPress,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = Color.White.copy(alpha = 0.06f),
+        )
+    }
+}
+
+@Composable
+internal fun MobileSeriesPanelEpisodeRow(
+    meta: MetaDetails,
+    episode: MetaVideo,
+    isLast: Boolean,
+    progressByVideoId: Map<String, WatchProgressEntry>,
+    watchedKeys: Set<String>,
+    episodeRatings: Map<Pair<Int, Int>, Double>,
+    episodeRatingsVisibility: EpisodeRatingsVisibility,
+    blurUnwatchedEpisodes: Boolean,
+    onEpisodeClick: (MetaVideo) -> Unit,
+    onEpisodeLongPress: (MetaVideo) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val episodeVideoId = buildPlaybackVideoId(
+        parentMetaId = meta.id,
+        seasonNumber = episode.season,
+        episodeNumber = episode.episode,
+        fallbackVideoId = episode.id,
+    )
+    val progress = progressByVideoId[episodeVideoId]
+    val isWatched = progress?.isEffectivelyCompleted == true ||
+        WatchingState.isEpisodeWatched(
+            watchedKeys = watchedKeys,
+            metaType = meta.type,
+            metaId = meta.id,
+            episode = episode,
+        )
+    val rating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating
+    val shape = if (isLast) RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp) else RectangleShape
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MobileUnifiedPanelBg)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
+                if (isLast) {
+                    drawLine(MobileUnifiedPanelBorder, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), stroke)
+                }
+            }
+            .padding(horizontal = 6.dp)
+            .padding(bottom = if (isLast) 8.dp else 0.dp),
+    ) {
+        DesktopSidePanelEpisodeRow(
+            episode = episode,
+            fallbackImage = meta.background ?: meta.poster,
+            progress = progress,
+            isWatched = isWatched,
+            rating = rating,
+            showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
+            blurThumbnail = blurUnwatchedEpisodes && !isWatched,
+            onClick = { onEpisodeClick(episode) },
+            onSecondaryClick = { onEpisodeLongPress(episode) },
+        )
+        if (!isLast) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                thickness = 1.dp,
+                color = Color.White.copy(alpha = 0.05f),
+            )
+        }
+    }
+}
+
+internal const val MobileCompactEpisodeLimit = 5
+
+internal fun selectMobilePreviewEpisodes(
+    episodes: List<MetaVideo>,
+    preferredEpisodeNumber: Int?,
+    maxCount: Int = MobileCompactEpisodeLimit,
+): List<MetaVideo> {
+    if (episodes.size <= maxCount) return episodes
+    val anchorIdx = preferredEpisodeNumber?.let { targetEp ->
+        episodes.indexOfFirst { it.episode == targetEp }.takeIf { it >= 0 }
+    } ?: 0
+    val maxStart = (episodes.size - maxCount).coerceAtLeast(0)
+    val startIdx = anchorIdx.coerceIn(0, maxStart)
+    return episodes.subList(startIdx, (startIdx + maxCount).coerceAtMost(episodes.size))
+}
+
+@Composable
+internal fun MobileSeriesPanelSeeAllFooter(
+    totalEpisodes: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bottomShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+    val pillShape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(bottomShape)
+            .background(MobileUnifiedPanelBg)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), stroke)
+            }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(pillShape)
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.11f), pillShape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = "Ver todos os $totalEpisodes episódios",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = Color.White.copy(alpha = 0.94f),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MobileSeriesPanelEmptySearch(
+    searchQuery: String,
+    modifier: Modifier = Modifier,
+) {
+    val bottomShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(bottomShape)
+            .background(MobileUnifiedPanelBg)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(MobileUnifiedPanelBorder, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), stroke)
+                drawLine(MobileUnifiedPanelBorder, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), stroke)
+            }
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (searchQuery.isNotBlank()) {
+                "Nenhum episódio encontrado para \"${searchQuery.trim()}\"."
+            } else {
+                stringResource(Res.string.details_series_missing_numbers)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.62f),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+internal fun MobileUnifiedSeriesCard(
+    meta: MetaDetails,
+    preferredSeasonNumber: Int? = null,
+    preferredEpisodeNumber: Int? = null,
+    progressByVideoId: Map<String, WatchProgressEntry>,
+    watchedKeys: Set<String>,
+    episodeRatings: Map<Pair<Int, Int>, Double>,
+    episodeRatingsVisibility: EpisodeRatingsVisibility,
+    blurUnwatchedEpisodes: Boolean,
+    onEpisodeClick: (MetaVideo) -> Unit,
+    onEpisodeLongPress: (MetaVideo) -> Unit,
+    onSeasonLongPress: ((Int) -> Unit)? = null,
+    onOpenAllEpisodes: ((Int) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val groupedEpisodes = remember(meta.videos) { meta.groupedEpisodesForDisplay() }
+    val seasons = remember(groupedEpisodes) { groupedEpisodes.keys.sortedBy(::seasonSortKey) }
+    if (seasons.isEmpty()) return
+    var selectedSeason by rememberSaveable(meta.id) { mutableStateOf<Int?>(null) }
+    val currentSeason = selectedSeason?.takeIf { it in seasons }
+        ?: preferredSeasonNumber?.takeIf { it in seasons }
+        ?: seasons.firstOrNull { it > 0 }
+        ?: seasons.first()
+    var searchQuery by rememberSaveable(meta.id) { mutableStateOf("") }
+    val rawEpisodes = groupedEpisodes[currentSeason].orEmpty()
+    val filteredEpisodes = remember(rawEpisodes, searchQuery) {
+        filterEpisodesForSearch(rawEpisodes, searchQuery)
+    }
+    val preferredEpInSeason = if (currentSeason == preferredSeasonNumber) preferredEpisodeNumber else null
+    val displayedEpisodes = remember(filteredEpisodes, searchQuery, preferredEpInSeason) {
+        if (searchQuery.isNotBlank()) {
+            filteredEpisodes.take(8)
+        } else {
+            selectMobilePreviewEpisodes(filteredEpisodes, preferredEpInSeason)
+        }
+    }
+    val hasMoreEpisodes = filteredEpisodes.size > displayedEpisodes.size
+    val cardShape = RoundedCornerShape(20.dp)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(MobileUnifiedPanelBg)
+            .border(1.dp, MobileUnifiedPanelBorder, cardShape)
+            .padding(top = 14.dp, bottom = 8.dp),
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+            DesktopSeriesSeasonAndSearchBar(
+                meta = meta,
+                seasons = seasons,
+                groupedEpisodes = groupedEpisodes,
+                currentSeason = currentSeason,
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                onSelectSeason = { selectedSeason = it },
+                onSeasonLongPress = onSeasonLongPress,
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            thickness = 1.dp,
+            color = Color.White.copy(alpha = 0.06f),
+        )
+        if (displayedEpisodes.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (searchQuery.isNotBlank()) {
+                        "Nenhum episódio encontrado para \"${searchQuery.trim()}\"."
+                    } else {
+                        stringResource(Res.string.details_series_missing_numbers)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.62f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                displayedEpisodes.forEachIndexed { index, episode ->
+                    val episodeVideoId = buildPlaybackVideoId(
+                        parentMetaId = meta.id,
+                        seasonNumber = episode.season,
+                        episodeNumber = episode.episode,
+                        fallbackVideoId = episode.id,
+                    )
+                    val progress = progressByVideoId[episodeVideoId]
+                    val isWatched = progress?.isEffectivelyCompleted == true ||
+                        WatchingState.isEpisodeWatched(
+                            watchedKeys = watchedKeys,
+                            metaType = meta.type,
+                            metaId = meta.id,
+                            episode = episode,
+                        )
+                    val rating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating
+                    DesktopSidePanelEpisodeRow(
+                        episode = episode,
+                        fallbackImage = meta.background ?: meta.poster,
+                        progress = progress,
+                        isWatched = isWatched,
+                        rating = rating,
+                        showRating = episodeRatingsVisibility.showRating(isWatched) && rating != null && rating > 0.0,
+                        blurThumbnail = blurUnwatchedEpisodes && !isWatched,
+                        onClick = { onEpisodeClick(episode) },
+                        onSecondaryClick = { onEpisodeLongPress(episode) },
+                    )
+                    if (index < displayedEpisodes.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            thickness = 1.dp,
+                            color = Color.White.copy(alpha = 0.05f),
+                        )
+                    }
+                }
+                if (hasMoreEpisodes && onOpenAllEpisodes != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(12.dp))
+                            .clickable { onOpenAllEpisodes(currentSeason) }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = "Ver todos os ${filteredEpisodes.size} episódios",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color.White.copy(alpha = 0.94f),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MobileStreamsSheetHeader(
+    title: String,
+    seasonNumber: Int?,
+    episodeNumber: Int?,
+    episodeTitle: String?,
+    episodeOverview: String? = null,
+    onBackToEpisodes: (() -> Unit)? = null,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isEpisode = seasonNumber != null && episodeNumber != null
+    val code = if (isEpisode) {
+        localizedSeasonEpisodeCode(
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+        )?.takeIf { it.isNotBlank() } ?: "T${seasonNumber} E${episodeNumber}"
+    } else {
+        null
+    }
+    val heading = if (isEpisode) {
+        episodeTitle?.takeIf { it.isNotBlank() } ?: title
+    } else {
+        title
+    }
+    val subtitle = if (isEpisode) {
+        "$code · $title"
+    } else {
+        "Escolha uma fonte"
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = if (onBackToEpisodes != null) 12.dp else 16.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (onBackToEpisodes != null) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                        .clickable(onClick = onBackToEpisodes),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Voltar aos episódios",
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = heading,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White.copy(alpha = 0.96f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Fechar",
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        if (isEpisode) {
+            EpisodeSynopsisBlock(
+                overview = episodeOverview,
+                horizontalPadding = 16.dp,
+                bottomPadding = 10.dp,
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            thickness = 1.dp,
+            color = Color.White.copy(alpha = 0.08f),
+        )
+    }
+}
+
+@Composable
+internal fun MobileAllEpisodesSheetHeader(
+    seriesTitle: String,
+    seasonEpisodeCount: Int,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "$seasonEpisodeCount episódios",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+                Text(
+                    text = seriesTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White.copy(alpha = 0.96f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Fechar",
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            thickness = 1.dp,
+            color = Color.White.copy(alpha = 0.08f),
         )
     }
 }

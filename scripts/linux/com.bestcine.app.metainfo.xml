@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.bestcine.app</id>
+  <name>BestCine</name>
+  <summary>Open-source media player and catalog organizer for movies, series, and live TV</summary>
+  <icon type="stock">com.bestcine.app</icon>
+  <developer id="com.bestcine">
+    <name>BestCine</name>
+  </developer>
+  <developer_name>BestCine</developer_name>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <launchable type="desktop-id">com.bestcine.app.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+  </categories>
+  <url type="homepage">https://bestcine.github.io</url>
+  <releases>
+    <release version="0.0.0" date="1970-01-01" />
+  </releases>
+  <description>
+    <p>BestCine is an open-source media player and organizer derived from NuvioDesktop (GPL-3.0).</p>
+    <p>Organize user-configured catalogs, manage collections and library items, track watch progress across devices, and play local or user-configured media sources with hardware-accelerated mpv playback.</p>
+  </description>
+</component>

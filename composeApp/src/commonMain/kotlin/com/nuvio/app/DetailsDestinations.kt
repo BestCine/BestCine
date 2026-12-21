@@ -123,21 +123,18 @@ internal fun DetailsDestination(
         onPlay = onPlay,
         onPlayManually = onPlayManually,
         onOpenMeta = onOpenMeta,
-        renderInlineStreamsPanel = if (isDesktop) {
-            { launch, embeddedHeader, onPanelBack, panelModifier ->
-                EmbeddedDesktopStreamsPanel(
-                    launch = launch,
-                    navController = navController,
-                    p2pEnabled = p2pEnabled,
-                    openExternalPlayback = openExternalPlayback,
-                    openExternalStreamUrl = openExternalStreamUrl,
-                    onBack = onPanelBack,
-                    embeddedHeader = embeddedHeader,
-                    modifier = panelModifier,
-                )
-            }
-        } else {
-            null
+        renderInlineStreamsPanel = { launch, embeddedHeader, onPanelBack, onPlaybackOpened, panelModifier ->
+            EmbeddedDesktopStreamsPanel(
+                launch = launch,
+                navController = navController,
+                p2pEnabled = p2pEnabled,
+                openExternalPlayback = openExternalPlayback,
+                openExternalStreamUrl = openExternalStreamUrl,
+                onBack = onPanelBack,
+                onPlaybackOpened = onPlaybackOpened,
+                embeddedHeader = embeddedHeader,
+                modifier = panelModifier,
+            )
         },
         onCastClick = { person, avatarTransitionKey ->
             val tmdbId = person.tmdbId

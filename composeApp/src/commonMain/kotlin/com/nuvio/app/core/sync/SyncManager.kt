@@ -1,6 +1,7 @@
 package com.nuvio.app.core.sync
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.bestcine.catalog.BestCineSmartCatalogsSync
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.build.AppFeaturePolicy
@@ -298,7 +299,10 @@ object SyncManager {
             }
         },
         pullCollections = { profileId -> CollectionSyncService.pullFromServer(profileId) },
-        pullHomeCatalogSettings = { _ -> Unit },
+        pullHomeCatalogSettings = { profileId ->
+            BestCineSmartCatalogsSync.pullFromServer(profileId, force = true)
+            HomeCatalogSettingsSyncService.pullFromServer(profileId)
+        },
         syncMediaServers = { _ -> Unit },
     )
     private val profileActivitySyncOperations = ProfileActivitySyncOperations(
@@ -490,6 +494,8 @@ object SyncManager {
             log.i { "Activity sync started profile=$profileId reason=$reason" }
             BestCineSyncBootstrap.ensureBootstrapped(profileId)
             runCatching { ProfileRepository.pullProfiles() }
+            runCatching { BestCineSmartCatalogsSync.pullFromServer(profileId, force = false) }
+            runCatching { HomeCatalogSettingsSyncService.pullFromServer(profileId) }
             val syncResult = runActivityProfileSync(
                 profileId = profileId,
                 pullLibrary = pullLibrary,
@@ -555,6 +561,8 @@ object SyncManager {
                 ) == WatchProgressSource.NUVIO_SYNC
 
                 runCatching { com.nuvio.app.features.collection.CollectionSyncService.pullFromServer(profileId) }
+                runCatching { BestCineSmartCatalogsSync.pullFromServer(profileId, force = false) }
+                runCatching { HomeCatalogSettingsSyncService.pullFromServer(profileId) }
                 runCatching { ProviderCredentialSync.syncFromRemote(profileId) }
 
                 if (!shouldPullLibrary && !shouldPullWatchProgress) {

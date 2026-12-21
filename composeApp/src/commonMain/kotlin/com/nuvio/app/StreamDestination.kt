@@ -112,6 +112,7 @@ internal fun EmbeddedDesktopStreamsPanel(
     openExternalPlayback: suspend (PlayerLaunch) -> Boolean,
     openExternalStreamUrl: (String) -> Boolean,
     onBack: () -> Unit,
+    onPlaybackOpened: (() -> Unit)? = null,
     embeddedHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -130,6 +131,7 @@ internal fun EmbeddedDesktopStreamsPanel(
         onLandscapeLoadingChanged = {},
         embeddedPanelMode = true,
         embeddedHeader = embeddedHeader,
+        onPlaybackOpened = onPlaybackOpened,
         modifier = modifier,
     )
 }
@@ -146,6 +148,7 @@ private fun StreamLaunchContent(
     onLandscapeLoadingChanged: (Boolean) -> Unit,
     embeddedPanelMode: Boolean,
     embeddedHeader: (@Composable () -> Unit)?,
+    onPlaybackOpened: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val pauseDescription = launch.pauseDescription
@@ -310,6 +313,7 @@ private fun StreamLaunchContent(
         autoPlayNavigationStarted = replaceStreamRoute
         val launchId = PlayerLaunchStore.put(playerLaunch)
         StreamsRepository.cancelLoading()
+        onPlaybackOpened?.invoke()
         navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title)) {
             if (replaceStreamRoute) {
                 popUpTo<StreamRoute> { inclusive = true }
@@ -934,6 +938,7 @@ private fun StreamLaunchContent(
         )
 
         if (!forceInternal && externalPlayerSupported && (forceExternal || playerSettings.externalPlayerEnabled)) {
+            onPlaybackOpened?.invoke()
             streamRouteScope.launch {
                 openExternalPlayback(playerLaunch)
                 StreamsRepository.cancelLoading()
@@ -943,6 +948,7 @@ private fun StreamLaunchContent(
 
         val launchId = PlayerLaunchStore.put(playerLaunch)
         StreamsRepository.cancelLoading()
+        onPlaybackOpened?.invoke()
         navController.navigate(
             PlayerRoute(launchId = launchId, title = playerLaunch.title)
         )

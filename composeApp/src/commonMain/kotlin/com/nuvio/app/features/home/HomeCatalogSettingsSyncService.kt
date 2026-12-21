@@ -41,6 +41,7 @@ data class SyncCatalogItem(
 data class SyncHomeCatalogPayload(
     @SerialName("show_catalog_type") val showCatalogType: Boolean = true,
     @SerialName("hide_unreleased_content") val hideUnreleasedContent: Boolean = false,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
     val items: List<SyncCatalogItem> = emptyList(),
 )
 
