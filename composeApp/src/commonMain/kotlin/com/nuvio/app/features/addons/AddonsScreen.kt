@@ -87,6 +87,7 @@ internal fun AddonsSettingsPageContent(
 ) {
     LaunchedEffect(Unit) {
         AddonRepository.initialize()
+        runCatching { AddonRepository.pullFromServer(ProfileRepository.activeProfileId) }
     }
 
     val uiState by AddonRepository.uiState.collectAsStateWithLifecycle()
@@ -404,7 +405,7 @@ private fun AddAddonCard(
         )
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Você pode instalar addons externos de catálogo, legendas ou metadados (ex.: TMDB, Trakt, MDBList, Letterboxd, OpenSubtitles, SubDL). Addons com streams externos são bloqueados automaticamente. Com a Conta Nuvio conectada, seus addons sincronizam com o BestCine TV.",
+            text = "Você pode instalar addons externos de catálogo, legendas ou metadados (ex.: TMDB, Trakt, MDBList, Letterboxd, OpenSubtitles, SubDL). Addons com streams externos são bloqueados automaticamente. Com a Sincronização BestCine ativa, seus addons sincronizam automaticamente com o BestCine TV.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

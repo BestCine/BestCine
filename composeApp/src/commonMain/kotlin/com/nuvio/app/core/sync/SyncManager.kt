@@ -494,6 +494,8 @@ object SyncManager {
             log.i { "Activity sync started profile=$profileId reason=$reason" }
             BestCineSyncBootstrap.ensureBootstrapped(profileId)
             runCatching { ProfileRepository.pullProfiles() }
+            runCatching { AddonRepository.pullFromServer(profileId) }
+            runCatching { ProfileSettingsSync.pull(profileId) }
             runCatching { BestCineSmartCatalogsSync.pullFromServer(profileId, force = false) }
             runCatching { HomeCatalogSettingsSyncService.pullFromServer(profileId) }
             val syncResult = runActivityProfileSync(
@@ -567,6 +569,8 @@ object SyncManager {
 
                 if (!shouldPullLibrary && !shouldPullWatchProgress) {
                     runCatching { ProfileRepository.pullProfiles() }
+                    runCatching { AddonRepository.pullFromServer(profileId) }
+                    runCatching { ProfileSettingsSync.pull(profileId) }
                     continue
                 }
 
