@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,7 +38,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -73,9 +77,11 @@ fun CollectionManagementScreen(
 ) {
     val collections by CollectionRepository.collections.collectAsState()
     val clipboardManager = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
+    var isImporting by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf<String?>(null) }
     var showCopyError by remember { mutableStateOf(false) }
 
@@ -173,29 +179,35 @@ fun CollectionManagementScreen(
         ImportDialog(
             importText = importText,
             importError = importError,
+            isImporting = isImporting,
             onTextChange = {
                 importText = it
                 importError = null
             },
             onConfirm = {
-                val result = CollectionRepository.validateJson(importText)
-                if (result.valid) {
-                    val importResult = CollectionRepository.importFromJson(importText)
-                    if (importResult.isSuccess) {
-                        CollectionSyncService.triggerPush(immediate = true)
-                        showImportDialog = false
-                        importText = ""
-                        importError = null
-                    } else {
-                        importError = importResult.exceptionOrNull()?.message
-                            ?.takeIf { it.isNotBlank() }
-                            ?: "Não foi possível importar o arquivo de coleções."
+                if (isImporting) return@ImportDialog
+                isImporting = true
+                importError = null
+                scope.launch {
+                    try {
+                        val importResult = CollectionRepository.importFromInput(importText)
+                        if (importResult.isSuccess) {
+                            CollectionSyncService.triggerPush(immediate = true)
+                            showImportDialog = false
+                            importText = ""
+                            importError = null
+                        } else {
+                            importError = importResult.exceptionOrNull()?.message
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "Não foi possível importar o arquivo de coleções."
+                        }
+                    } finally {
+                        isImporting = false
                     }
-                } else {
-                    importError = result.error
                 }
             },
             onDismiss = {
+                if (isImporting) return@ImportDialog
                 showImportDialog = false
                 importText = ""
                 importError = null
@@ -372,6 +384,7 @@ private fun CollectionListItem(
 private fun ImportDialog(
     importText: String,
     importError: String?,
+    isImporting: Boolean,
     onTextChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -386,7 +399,8 @@ private fun ImportDialog(
             onValueChange = onTextChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(160.dp),
+                .heightIn(min = 96.dp, max = 148.dp),
+            enabled = !isImporting,
             placeholder = {
                 Text(
                     stringResource(Res.string.collections_import_json_placeholder),
@@ -394,12 +408,11 @@ private fun ImportDialog(
                 )
             },
             isError = importError != null,
-            supportingText = importError?.let {
-                { Text(it, color = MaterialTheme.colorScheme.error) }
-            },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onConfirm() }),
-            maxLines = 10,
+            keyboardActions = KeyboardActions(onDone = {
+                if (importText.isNotBlank() && !isImporting) onConfirm()
+            }),
+            maxLines = 8,
             shape = RoundedCornerShape(14.dp),
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface,
@@ -412,15 +425,39 @@ private fun ImportDialog(
                 cursorColor = MaterialTheme.colorScheme.primary,
             ),
         )
+        if (!importError.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 200.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = importError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
         DialogButtons {
             DialogButton(
                 text = stringResource(Res.string.action_cancel),
                 onClick = onDismiss,
+                enabled = !isImporting,
             )
             DialogButton(
                 text = stringResource(Res.string.action_import),
                 onClick = onConfirm,
                 enabled = importText.isNotBlank(),
+                loading = isImporting,
                 style = DialogButtonStyle.Primary,
             )
         }

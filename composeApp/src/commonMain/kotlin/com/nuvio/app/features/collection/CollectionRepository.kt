@@ -1,9 +1,21 @@
 package com.nuvio.app.features.collection
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.network.createApiHttpClient
+import com.nuvio.app.core.network.readBoundedResponseBody
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.addons.enabledAddons
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareRequest
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpMethod
+import io.ktor.http.contentLength
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -11,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -38,6 +51,15 @@ object CollectionRepository {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+    private val importHttpClient by lazy {
+        createApiHttpClient().config {
+            install(HttpTimeout) {
+                connectTimeoutMillis = 12_000
+                requestTimeoutMillis = 20_000
+                socketTimeoutMillis = 15_000
+            }
+        }
     }
 
     private val _collections = MutableStateFlow<List<Collection>>(emptyList())
@@ -136,21 +158,44 @@ object CollectionRepository {
         return mergedCollectionsJson().toString()
     }
 
-    fun importFromJson(jsonString: String): Result<List<Collection>> {
+    suspend fun importFromInput(rawInput: String): Result<List<Collection>> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(getString(Res.string.collections_import_error_empty_json)),
+            )
+        }
+        return if (isCollectionImportUrl(trimmed)) {
+            val fetched = fetchCollectionsJsonFromUrl(trimmed)
+            fetched.fold(
+                onSuccess = { downloadedJson -> importFromJson(downloadedJson, sourceUrl = trimmed) },
+                onFailure = { error -> Result.failure(error) },
+            )
+        } else {
+            importFromJson(trimmed, sourceUrl = null)
+        }
+    }
+
+    fun importFromJson(jsonString: String, sourceUrl: String? = null): Result<List<Collection>> {
         return runCatching {
-            val validation = validateJson(jsonString)
+            val validation = validateJson(jsonString, sourceUrl = sourceUrl)
             if (!validation.valid) {
                 throw IllegalArgumentException(validation.error.orEmpty())
             }
-            rawCollectionsJson = json.parseToJsonElement(jsonString)
-            val imported = json.decodeFromString<List<Collection>>(jsonString).deduplicatedById()
+            val normalizedJson = when (val inspection = inspectCollectionImportPayload(jsonString, sourceUrl)) {
+                is CollectionPayloadInspection.CollectionsArray -> inspection.normalizedJson
+                is CollectionPayloadInspection.BlockedOrUnsupported -> throw IllegalArgumentException(inspection.message)
+                is CollectionPayloadInspection.ParseError -> throw IllegalArgumentException(inspection.message)
+            }
+            rawCollectionsJson = json.parseToJsonElement(normalizedJson)
+            val imported = json.decodeFromString<List<Collection>>(normalizedJson).deduplicatedById()
             _collections.value = CollectionMobileSettingsRepository.applyToCollections(imported)
             persist()
             imported
         }
     }
 
-    fun validateJson(jsonString: String): ValidationResult {
+    fun validateJson(jsonString: String, sourceUrl: String? = null): ValidationResult {
         if (jsonString.isBlank()) {
             return ValidationResult(
                 valid = false,
@@ -165,8 +210,26 @@ object CollectionRepository {
                 error = "O arquivo de coleções ($sizeMb MB) excede o limite de 1 MB suportado pela sincronização na nuvem. Remova algumas coleções ou pastas e tente novamente.",
             )
         }
+        val normalizedJson = when (val inspection = inspectCollectionImportPayload(jsonString, sourceUrl)) {
+            is CollectionPayloadInspection.CollectionsArray -> inspection.normalizedJson
+            is CollectionPayloadInspection.BlockedOrUnsupported -> {
+                return ValidationResult(valid = false, error = inspection.message)
+            }
+            is CollectionPayloadInspection.ParseError -> {
+                return ValidationResult(
+                    valid = false,
+                    error = if (sourceUrl != null || inspection.message.startsWith("O link retornou")) {
+                        inspection.message
+                    } else {
+                        runBlocking {
+                            getString(Res.string.collections_import_error_invalid_json, inspection.message)
+                        }
+                    },
+                )
+            }
+        }
         return try {
-            val collections = json.decodeFromString<List<Collection>>(jsonString)
+            val collections = json.decodeFromString<List<Collection>>(normalizedJson)
             validateImportModel(collections)?.let { error ->
                 return ValidationResult(valid = false, error = error.localizedMessage())
             }
@@ -184,6 +247,40 @@ object CollectionRepository {
             )
         }
     }
+
+    private suspend fun fetchCollectionsJsonFromUrl(url: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                importHttpClient.prepareRequest(url) {
+                    method = HttpMethod.Get
+                    header("Accept", "application/json, text/plain, */*")
+                    header("User-Agent", "BestCine/CollectionsImport")
+                }.execute { response ->
+                    if (!response.status.isSuccess()) {
+                        return@execute Result.failure(
+                            IllegalStateException(
+                                "Não foi possível baixar o link (HTTP ${response.status.value}). Verifique se a URL está correta e acessível.",
+                            ),
+                        )
+                    }
+                    val body = readBoundedResponseBody(
+                        channel = response.bodyAsChannel(),
+                        contentLength = response.contentLength(),
+                        maxBytes = MAX_COLLECTIONS_SYNC_BYTES,
+                    )
+                    Result.success(body)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = if (e.message?.contains("exceeds size limit", ignoreCase = true) == true) {
+                    "O arquivo de coleções do link excede o limite de 1 MB suportado pela sincronização na nuvem."
+                } else {
+                    "Não foi possível baixar o arquivo da URL informada. Verifique sua conexão e se o link está acessível."
+                }
+                Result.failure(IllegalStateException(message, e))
+            }
+        }
 
     @OptIn(ExperimentalUuidApi::class)
     fun generateId(): String = Uuid.random().toString()

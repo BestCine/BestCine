@@ -329,8 +329,8 @@
     <string name="collections_folder_not_found">Pasta não encontrada</string>
     <string name="collections_header">Coleções</string>
     <string name="collections_import_header">Importar coleções</string>
-    <string name="collections_import_json_placeholder">JSON</string>
-    <string name="collections_import_paste_description">Cole seu JSON de coleções abaixo.</string>
+    <string name="collections_import_json_placeholder">JSON ou link https://...json</string>
+    <string name="collections_import_paste_description">Cole o JSON de coleções ou um link direto (.json) abaixo.</string>
     <string name="collections_import">Importar</string>
     <string name="collections_new">Nova coleção</string>
     <string name="collections_pinned">Fixado</string>
