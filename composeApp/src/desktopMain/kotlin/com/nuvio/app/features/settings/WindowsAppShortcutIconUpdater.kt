@@ -20,12 +20,13 @@ internal object WindowsAppShortcutIconUpdater {
     private fun update(icon: AppIconOption) {
         if (DesktopHostOs.current != DesktopHostOs.WINDOWS) return
         runCatching {
-            val resource = "icons/bestcine-app-icon.ico"
+            val resource = "icons/app-icon-${icon.key}-transparent.ico"
             val localAppData = knownFolder("LocalApplicationData") ?: return@runCatching
             val iconDirectory = localAppData.resolve("BestCine/icons")
             Files.createDirectories(iconDirectory)
-            val iconFile = iconDirectory.resolve("bestcine-app-icon.ico")
-            Thread.currentThread().contextClassLoader.getResourceAsStream(resource)?.use { input ->
+            val iconFile = iconDirectory.resolve("bestcine-app-icon-${icon.key}.ico")
+            val loader = Thread.currentThread().contextClassLoader
+            (loader.getResourceAsStream(resource) ?: loader.getResourceAsStream("icons/bestcine-app-icon.ico"))?.use { input ->
                 Files.copy(input, iconFile, StandardCopyOption.REPLACE_EXISTING)
             } ?: return@runCatching
 

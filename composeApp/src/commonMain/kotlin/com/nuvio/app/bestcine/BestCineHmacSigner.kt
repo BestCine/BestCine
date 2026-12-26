@@ -1,6 +1,7 @@
 package com.nuvio.app.bestcine
 
 import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.watchprogress.WatchProgressClock
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
@@ -108,7 +109,7 @@ internal object BestCineHmacSigner {
         val bcIdx = url.indexOf("/bc_")
         if (bcIdx < 0) return emptyMap()
         val isSignedRoute = url.contains("/bestcine-tv/") || url.contains("/bestcine-vod/")
-        val isAddonCatalogRoute = url.contains("/manifest.json") || url.contains("/catalog/")
+        val isAddonCatalogRoute = url.contains("/manifest.json") || url.contains("/catalog/") || url.contains("/stream/")
         if (!isSignedRoute && !isAddonCatalogRoute) return emptyMap()
 
         val tokEnd = url.indexOf('/', bcIdx + 1)
@@ -123,8 +124,13 @@ internal object BestCineHmacSigner {
             AppVersionConfig.DESKTOP_VERSION_NAME
         }.ifBlank { "1.1.15" }
 
+        val activeProfileId = runCatching {
+            ProfileRepository.activeProfileId.coerceIn(1, 6)
+        }.getOrDefault(1)
+
         val headers = linkedMapOf(
             "X-BestCine-Client" to "BestCine/$version",
+            "X-BestCine-Profile" to activeProfileId.toString(),
         )
         val secret = BestCineClientConfig.CLIENT_SECRET
         if (secret.isNotBlank()) {

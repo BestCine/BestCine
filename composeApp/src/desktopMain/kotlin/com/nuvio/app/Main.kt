@@ -52,8 +52,6 @@ import com.nuvio.app.features.settings.applyDesktopRendererPreference
 import com.nuvio.app.features.settings.transparentPreviewResource
 import com.nuvio.app.bestcine.BestCineBranding
 import com.nuvio.app.bestcine.BestCineWebView2Bootstrapper
-import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.bestcine_app_icon
 import java.awt.Desktop
 import java.awt.Frame
 import javax.imageio.ImageIO
@@ -179,7 +177,7 @@ fun main(args: Array<String>) {
             onCloseRequest = closeApplication,
             title = if (smokePlayerUrl == null) BestCineBranding.APP_NAME else "${BestCineBranding.APP_NAME} Player Smoke",
             state = windowState,
-            icon = painterResource(Res.drawable.bestcine_app_icon),
+            icon = painterResource(appIconState.selected.transparentPreviewResource),
             init = ::configureMacosWindowBeforePeer,
         ) {
             MacosAppMenuBar(
@@ -193,8 +191,9 @@ fun main(args: Array<String>) {
                 (window.contentPane as? JComponent)?.isOpaque = true
             }
             LaunchedEffect(window, appIconState.selected) {
-                val iconPath = "icons/bestcine-app-icon.png"
-                Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
+                val iconPath = "icons/app-icon-${appIconState.selected.key}-transparent.png"
+                val loader = Thread.currentThread().contextClassLoader
+                (loader.getResourceAsStream(iconPath) ?: loader.getResourceAsStream("icons/bestcine-app-icon.png"))?.use { stream ->
                     ImageIO.read(stream)?.let { image ->
                         window.iconImages = listOf(image)
                     }
