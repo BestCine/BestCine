@@ -104,7 +104,10 @@ is_excluded_syslib() {
         libGL.so*|libGLX*.so*|libGLdispatch.so*|libEGL.so*|libGLES*.so*|libOpenGL.so*|libdrm*.so*|libgbm.so*|libvulkan.so*|libcuda*.so*|libnvidia*.so*) return 0 ;;
         libX11*.so*|libXext.so*|libXrender.so*|libXrandr.so*|libXi.so*|libXfixes.so*|libXcursor.so*|libXdamage.so*|libXcomposite.so*|libXinerama.so*|libXtst.so*|libXxf86vm.so*|libXau.so*|libXdmcp.so*|libxcb*.so*|libxshmfence.so*|libICE.so*|libSM.so*|libXss.so*) return 0 ;;
         libwayland-*.so*|libxkbcommon*.so*) return 0 ;;
-        libasound.so*|libpulse*.so*|libpipewire-*.so*|libjack*.so*|libsndio.so*) return 0 ;;
+        # Keep core host audio stacks excluded, but allow optional libs linked by
+        # Ubuntu's libmpv (libsndio, libjack) to be bundled as fallback for distros
+        # like Fedora/Atomic that do not ship them by default.
+        libasound.so*|libpulse*.so*|libpipewire-*.so*) return 0 ;;
         libgtk-*.so*|libgdk-*.so*|libgdk_pixbuf-*.so*|libglib-*.so*|libgobject-*.so*|libgio-*.so*|libgmodule-*.so*|libgthread-*.so*|libpango*.so*|libcairo*.so*|libatk*.so*|libharfbuzz*.so*|libfontconfig.so*|libfreetype.so*|libexpat.so*|libpixman-*.so*|libthai.so*|libfribidi.so*|libepoxy.so*) return 0 ;;
         libdbus-*.so*|libsystemd.so*|libudev.so*|libcap.so*|libselinux.so*|libpcre*.so*|libffi.so*|libz.so*|libbz2.so*|liblzma.so*|libzstd.so*|libuuid.so*|libmount.so*|libblkid.so*|libattr.so*|libacl.so*|libgpg-error.so*|libgcrypt.so*) return 0 ;;
         libssl.so*|libcrypto.so*|libgnutls.so*|libnss*.so*|libnspr*.so*|libp11-kit.so*|libtasn1.so*|libnettle.so*|libhogweed.so*|libgmp.so*|libcom_err.so*|libgssapi_krb5.so*|libkrb5*.so*|libk5crypto.so*|libkeyutils.so*) return 0 ;;
