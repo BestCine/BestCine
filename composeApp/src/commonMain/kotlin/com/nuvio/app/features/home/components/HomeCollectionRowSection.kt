@@ -130,7 +130,7 @@ private fun CollectionFolderCard(
             .width(cardWidth),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val imageUrl = collectionFolderCardImageUrl(folder)
+        val visual = resolveCollectionFolderCardVisual(folder)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -152,15 +152,15 @@ private fun CollectionFolderCard(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    !imageUrl.isNullOrBlank() -> {
+                    !visual.imageUrl.isNullOrBlank() -> {
                         CollectionCardRemoteImage(
-                            imageUrl = imageUrl,
-                            staticImageUrl = firstNonBlank(folder.coverImageUrl),
+                            imageUrl = visual.imageUrl,
+                            staticImageUrl = visual.staticImageUrl,
                             contentDescription = folder.title,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                             animateIfPossible = animateGifs &&
-                                isAnimatedCollectionFolderImage(folder, imageUrl) &&
+                                visual.animateIfPossible &&
                                 LocalScreenActive.current,
                         )
                     }
@@ -195,22 +195,51 @@ private fun CollectionFolderCard(
     }
 }
 
-private fun collectionFolderCardImageUrl(folder: CollectionFolder): String? {
-    return if (folder.mobileFocusGifEnabled) {
-        firstNonBlank(folder.focusGifUrl, folder.coverImageUrl)
-    } else {
-        firstNonBlank(folder.coverImageUrl)
+internal data class CollectionFolderCardVisual(
+    val imageUrl: String?,
+    val staticImageUrl: String?,
+    val animateIfPossible: Boolean,
+)
+
+internal fun resolveCollectionFolderCardVisual(folder: CollectionFolder): CollectionFolderCardVisual {
+    val coverUrl = firstNonBlank(folder.coverImageUrl)
+    val focusGifUrl = firstNonBlank(folder.focusGifUrl)
+    val focusGifAllowed = folder.focusGifEnabled && folder.mobileFocusGifEnabled && focusGifUrl != null
+    val coverIsAnimated = isAnimatedCollectionImageUrl(coverUrl)
+
+    if (focusGifAllowed) {
+        val staticCover = coverUrl?.takeUnless { coverIsAnimated }
+        return CollectionFolderCardVisual(
+            imageUrl = focusGifUrl,
+            staticImageUrl = staticCover,
+            animateIfPossible = true,
+        )
     }
+
+    if (coverUrl != null && coverIsAnimated) {
+        return CollectionFolderCardVisual(
+            imageUrl = coverUrl,
+            staticImageUrl = null,
+            animateIfPossible = true,
+        )
+    }
+
+    return CollectionFolderCardVisual(
+        imageUrl = coverUrl,
+        staticImageUrl = coverUrl,
+        animateIfPossible = false,
+    )
+}
+
+internal fun isAnimatedCollectionImageUrl(url: String?): Boolean {
+    val clean = url?.trim()?.substringBefore('?')?.substringBefore('#')?.lowercase().orEmpty()
+    if (clean.isEmpty()) return false
+    return clean.endsWith(".gif") ||
+        (clean.endsWith(".webp") && (clean.contains("giphy.com/") || clean.contains("tenor.com/"))) ||
+        clean.contains("media.giphy.com/media/") ||
+        clean.contains("media.tenor.com/")
 }
 
 private fun firstNonBlank(vararg candidates: String?): String? {
     return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
-}
-
-private fun isAnimatedCollectionFolderImage(
-    folder: CollectionFolder,
-    imageUrl: String,
-): Boolean {
-    val gifUrl = firstNonBlank(folder.focusGifUrl) ?: return false
-    return folder.mobileFocusGifEnabled && imageUrl == gifUrl
 }

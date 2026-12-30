@@ -17,12 +17,18 @@ internal actual fun CollectionCardRemoteImage(
     contentScale: ContentScale,
     animateIfPossible: Boolean,
 ) {
+    val fixedCover = staticImageUrl?.takeIf { it.isNotBlank() }
+    val displayUrl = if (!animateIfPossible || fixedCover != null) {
+        fixedCover ?: imageUrl
+    } else {
+        imageUrl
+    }
     val context = LocalContext.current
-    val request: ImageRequest = remember(context, imageUrl) {
+    val request: ImageRequest = remember(context, displayUrl) {
         ImageRequest.Builder(context)
-            .data(imageUrl)
-            .memoryCacheKey("home-collection:$imageUrl")
-            .diskCacheKey(imageUrl)
+            .data(displayUrl)
+            .memoryCacheKey("home-collection:$displayUrl")
+            .diskCacheKey(displayUrl)
             .build()
     }
 

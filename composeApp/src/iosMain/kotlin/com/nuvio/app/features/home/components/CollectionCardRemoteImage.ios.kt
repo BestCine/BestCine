@@ -73,9 +73,10 @@ internal actual fun CollectionCardRemoteImage(
     contentScale: ContentScale,
     animateIfPossible: Boolean,
 ) {
-    if (!animateIfPossible) {
+    val fixedCover = staticImageUrl?.takeIf { it.isNotBlank() }
+    if (!animateIfPossible || fixedCover != null) {
         AsyncImage(
-            model = imageUrl,
+            model = fixedCover ?: imageUrl,
             contentDescription = contentDescription,
             modifier = modifier,
             contentScale = contentScale,
