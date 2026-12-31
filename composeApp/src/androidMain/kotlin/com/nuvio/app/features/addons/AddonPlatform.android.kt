@@ -21,12 +21,17 @@ import nuvio.composeapp.generated.resources.network_empty_response_body
 import nuvio.composeapp.generated.resources.network_request_failed_http
 import org.jetbrains.compose.resources.getString
 import okhttp3.Cache
+import okhttp3.Dns
 import okhttp3.ResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Inet6Address
+import java.net.NetworkInterface
 import java.net.Proxy
+import java.net.URI
+import java.net.UnknownHostException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -113,6 +118,7 @@ internal object AddonHttpClientProvider {
     fun get(): OkHttpClient = client
 
     fun onNetworkChanged() {
+        androidTorrentioPreferIpv6UntilMs = 0L
         BestCineDohDns.clearCache()
         runCatching { client.connectionPool.evictAll() }
         BestCineAccountRepository.ensureOfficialManifestAvailableAsync()
@@ -165,6 +171,53 @@ private fun buildAddonHttpClient(cache: Cache? = null): OkHttpClient =
         .build()
 
 private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+private const val ANDROID_TORRENTIO_IPV6_PREFER_TTL_MS = 30L * 60L * 1000L
+
+@Volatile
+private var androidTorrentioPreferIpv6UntilMs: Long = 0L
+
+private val androidIpv6OnlyDns = Dns { hostname ->
+    val dohV6 = runCatching { BestCineDohDns.lookup(hostname) }
+        .getOrDefault(emptyList())
+        .filterIsInstance<Inet6Address>()
+    if (dohV6.isNotEmpty()) return@Dns dohV6
+    val sysV6 = runCatching { Dns.SYSTEM.lookup(hostname) }
+        .getOrDefault(emptyList())
+        .filterIsInstance<Inet6Address>()
+    if (sysV6.isNotEmpty()) return@Dns sysV6
+    throw UnknownHostException("No IPv6 address for $hostname")
+}
+
+private fun buildAndroidIpv6FallbackClient(): OkHttpClient =
+    AddonHttpClientProvider.get().newBuilder()
+        .dns(androidIpv6OnlyDns)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+private fun isAndroidTorrentioHost(url: String): Boolean =
+    runCatching {
+        val h = URI(url).host?.lowercase().orEmpty()
+        h == "torrentio.strem.fun" || h.endsWith(".torrentio.strem.fun")
+    }.getOrDefault(false)
+
+private fun androidHasGlobalIpv6(): Boolean = runCatching {
+    val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+    while (ifaces.hasMoreElements()) {
+        val iface = ifaces.nextElement()
+        if (!iface.isUp || iface.isLoopback) continue
+        val addrs = iface.inetAddresses
+        while (addrs.hasMoreElements()) {
+            val addr = addrs.nextElement()
+            if (addr is Inet6Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress && !addr.isSiteLocalAddress && !addr.isMulticastAddress) {
+                val b0 = addr.address[0].toInt() and 0xFF
+                if ((b0 and 0xFE) != 0xFC) return@runCatching true
+            }
+        }
+    }
+    false
+}.getOrDefault(false)
 
 private data class LimitedReadResult(
     val bytes: ByteArray,
@@ -255,17 +308,62 @@ private suspend fun executeTextRequest(
         builder.method(normalizedMethod, null)
     }.build()
 
-    AddonHttpClientProvider.get().newCall(request).execute().use { response ->
+    val isTorrentioGet = normalizedMethod == "GET" && isAndroidTorrentioHost(url)
+    if (isTorrentioGet && System.currentTimeMillis() < androidTorrentioPreferIpv6UntilMs) {
+        val v6Payload = runCatching {
+            buildAndroidIpv6FallbackClient().newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val text = readResponseBody(resp.body)
+                    if (text.isNotBlank()) text else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        if (v6Payload != null) {
+            return@withContext v6Payload
+        }
+        androidTorrentioPreferIpv6UntilMs = 0L
+    }
+
+    var retryViaIpv6 = false
+    val primaryPayload = AddonHttpClientProvider.get().newCall(request).execute().use { response ->
         com.nuvio.app.bestcine.BestCineHmacSigner.observeServerDateHeader(url, response.header("Date"))
         val payload = readResponseBody(response.body)
-        if (!response.isSuccessful) {
-            error(runBlocking { getString(Res.string.network_request_failed_http, response.code) })
+        if (response.code == 429 && isTorrentioGet && androidHasGlobalIpv6()) {
+            retryViaIpv6 = true
+            null
+        } else {
+            if (!response.isSuccessful) {
+                error(runBlocking { getString(Res.string.network_request_failed_http, response.code) })
+            }
+            if (payload.isBlank()) {
+                throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
+            }
+            payload
         }
-        if (payload.isBlank()) {
-            throw IllegalStateException(runBlocking { getString(Res.string.network_empty_response_body) })
-        }
-        payload
     }
+
+    if (primaryPayload != null) return@withContext primaryPayload
+
+    if (retryViaIpv6) {
+        val v6Payload = runCatching {
+            buildAndroidIpv6FallbackClient().newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val text = readResponseBody(resp.body)
+                    if (text.isNotBlank()) text else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        if (v6Payload != null) {
+            androidTorrentioPreferIpv6UntilMs = System.currentTimeMillis() + ANDROID_TORRENTIO_IPV6_PREFER_TTL_MS
+            return@withContext v6Payload
+        }
+    }
+
+    error(runBlocking { getString(Res.string.network_request_failed_http, 429) })
 }
 
 actual suspend fun httpGetText(url: String): String =

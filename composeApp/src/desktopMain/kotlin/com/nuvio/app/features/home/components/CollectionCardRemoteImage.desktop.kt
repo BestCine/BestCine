@@ -19,11 +19,13 @@ import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import com.nuvio.app.core.network.DesktopIPv4FirstDns
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import java.nio.file.Files
@@ -53,10 +55,19 @@ private const val MAX_FRAME_DIMENSION = 512
 private const val MAX_DISK_CACHE_FILES = 200
 
 private val desktopGifHttpClient by lazy {
-    HttpClient(CIO) {
+    HttpClient(OkHttp) {
         followRedirects = true
+        install(HttpTimeout) {
+            requestTimeoutMillis = 15_000
+            connectTimeoutMillis = 10_000
+            socketTimeoutMillis = 15_000
+        }
         engine {
-            requestTimeout = 15_000
+            config {
+                dns(DesktopIPv4FirstDns())
+                followRedirects(true)
+                followSslRedirects(true)
+            }
         }
     }
 }
